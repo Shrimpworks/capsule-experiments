@@ -4,6 +4,7 @@
 #include "protocol.h"
 #include <assert.h>
 #include <errno.h>
+#include <dirent.h>
 
 // Keep sanitizer findings, including raw PCs, for offline symbolization.
 // A diagnostic must not ask an external helper to resolve names.
@@ -42,6 +43,34 @@ static bool select_case(const char *id, Case *out) {
         }
     }
     return false;
+}
+
+// Only the four images and detached receipt belong in a fresh deployment.
+// The attempt directory changes name only after custody has ended.
+static bool exact_names(const char *path,const char *const *names,unsigned count) {
+    DIR *d=opendir(path);
+    if (!d) return false;
+    unsigned seen=0;
+    bool ok=false;
+    for (unsigned i=0;i<=count+2;i++) {
+        errno=0;
+        struct dirent *e=readdir(d);
+        if (!e) { ok=!errno && seen==((1U<<count)-1); break; }
+        if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+        unsigned j=0;
+        while (j<count && strcmp(e->d_name,names[j])) j++;
+        if (j==count || (seen&(1U<<j))) break;
+        seen|=1U<<j;
+    }
+    return !closedir(d) && ok;
+}
+static bool deployment_names(const char *phase) {
+    const char *names[]={"fixture","supervisor","harness","oracle","gate4.approval",phase};
+    return exact_names(".",names,phase?6:5);
+}
+static bool initial_files(void) {
+    const char *names[]={"control","worker","harness","inventory"};
+    return exact_names("attempt",names,4);
 }
 
 #ifndef C519_SUPERVISOR
@@ -252,7 +281,7 @@ static bool unchanged(const Inventory *inv,const char *name,unsigned index) {
 #ifdef C519_SUPERVISOR
 static const Inventory *deployment;
 static bool fixture_unchanged(void) {
-    return deployment && unchanged(deployment,"fixture",0);
+    return deployment && deployment_names("attempt") && unchanged(deployment,"fixture",0);
 }
 // Local post-custody observations only. No fields enter the frozen transport.
 static bool save_supervision(const struct stat *attempt) {
@@ -276,7 +305,7 @@ int main(int argc,char **argv,char **env) {
     Inventory inv;
     struct stat a,b;
     if (argc!=2 || !select_case(argv[1],&test) || !attest(&inv,argv[1],env) ||
-        !private_dir(3,&a) || lstat("attempt",&b) || !same(&a,&b)) return 1;
+        !deployment_names("attempt") || !initial_files() || !private_dir(3,&a) || lstat("attempt",&b) || !same(&a,&b)) return 1;
     for (int fd=3;fd<=6;fd++) if (fcntl(fd,F_SETFD,FD_CLOEXEC)) return 1;
     struct stat actual[3],names[2];
     int flags[3];
@@ -478,6 +507,11 @@ static bool reap(pid_t child, Clock *clock,uint64_t start,bool *contained,int wr
 #ifdef C519_TEST
 int main(void) {
     Case c;
+    assert(deployment_names(NULL));
+    assert(!deployment_names("attempt"));
+    assert(!mkdir("attempt",0700) && deployment_names("attempt") && !deployment_names(NULL));
+    assert(!initial_files());
+    assert(!mkdir("fixture.asan",0700) && !deployment_names("attempt"));
     assert(select_case("normal",&c) && !c.cancel);
     assert(select_case("cancel",&c) && c.cancel);
     assert(select_case("3-D-1600",&c) && c.ms==1600 && c.kind==3 && c.site==4);
@@ -572,7 +606,7 @@ int main(int argc,char **argv,char **env) {
         !attest(&inv,argv[1],env) || !exclusive() || !continuous_init(&clock)) return 1;
     umask(077);
     struct stat prior;
-    if (!lstat("snapshot",&prior) || errno!=ENOENT || mkdir("attempt",0700)) return 1;
+    if (!deployment_names(NULL) || !lstat("snapshot",&prior) || errno!=ENOENT || mkdir("attempt",0700)) return 1;
     int dir=open("attempt",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     struct stat run,check;
     if (!private_dir(dir,&run) || lstat("attempt",&check) || !same(&run,&check)) return 1;
@@ -596,7 +630,7 @@ int main(int argc,char **argv,char **env) {
     }
     char *args[]={"supervisor",argv[1],NULL},*empty[]={NULL};
     pid_t child;
-    if (!unchanged(&inv,"supervisor",1) || !exclusive()) return 1;
+    if (!deployment_names("attempt") || !initial_files() || !unchanged(&inv,"supervisor",1) || !exclusive()) return 1;
     uint64_t before=continuous_tick();
     if (!before || posix_spawn(&child,"./supervisor",&acts,&attr,args,empty) || child<=0) return 1;
     uint64_t start=continuous_tick();
@@ -634,9 +668,9 @@ int main(int argc,char **argv,char **env) {
     CC_SHA256(fixed.bytes,240,slot+40);
     if (write(log,slot,256)!=256 || close(log) ||
         dprintf(meta,"%d %llu %d\n",child,(unsigned long long)start,ok)<0 || close(meta)) ok=false;
-    if (!unchanged(&inv,"oracle",3) || lstat("attempt",&check) || !same(&run,&check)) return 1;
+    if (!deployment_names("attempt") || !unchanged(&inv,"oracle",3) || lstat("attempt",&check) || !same(&run,&check)) return 1;
     if (ok && !retire_attempt(dir,&run,&inv)) ok=false;
-    if (!unchanged(&inv,"oracle",3)) return 1;
+    if (!deployment_names(ok?"snapshot":"attempt") || !unchanged(&inv,"oracle",3)) return 1;
     char *verify[]={"oracle",argv[1],ok?"reaped":"manual",NULL};
     // Preserve only the original read-only directory handle as verifier stdin.
     (void)replace_with_verifier(dir,verify);

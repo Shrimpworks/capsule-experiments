@@ -129,6 +129,18 @@ func stall(raw []byte,edge byte,ms uint64,n,d uint32) bool {
 // Linked waiter exclusion remains unapproved for both native configurations.
 const synthetic = false
 const linkedWaiterReviewed = false
+func exactSnapshot() {
+ expected:=map[string]bool{"control":true,"worker":true,"harness":true,"inventory":true,"origin":true,
+  "custody":true,"observed":true,"supervision":true,"record":true,"record.digest":true}
+ dir,err:=os.Open(".")
+ require(err==nil)
+ names,err:=dir.Readdirnames(len(expected)+1)
+ require(err==nil && dir.Close()==nil && len(names)==len(expected))
+ for _,name:=range names { require(expected[name]);delete(expected,name) }
+ var st syscall.Stat_t
+ require(syscall.Lstat("inventory",&st)==nil && st.Mode&syscall.S_IFMT==syscall.S_IFREG &&
+  st.Mode&07777==0600 && st.Uid==uint32(os.Geteuid()) && st.Nlink==1 && st.Size>0 && st.Size<=2048)
+}
 func verify() bool {
  require(len(os.Args)==3)
  id:=os.Args[1]
@@ -155,6 +167,7 @@ func verify() bool {
  require(syscall.Fstat(0,&anchor)==nil)
  require(syscall.Fstat(fd,&directory)==nil && directory.Mode&07777==0700 && directory.Uid==uint32(os.Geteuid()))
  require(directory.Dev==anchor.Dev && directory.Ino==anchor.Ino && syscall.Fchdir(0)==nil)
+ if os.Args[2]=="reaped" {exactSnapshot()}
  origin:=read("origin",24)
  u32:=binary.BigEndian.Uint32
  u64:=binary.BigEndian.Uint64

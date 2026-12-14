@@ -2424,3 +2424,21 @@ These checks cover the build snapshot only. Continuous ownership, actual
 runtime behavior and deployment remain separate admission requirements.
 Both configurations remain **BLOCKED** for execution. No change to the
 experiment binaries, process authority or release switches is intended.
+
+### Gate 4B round-one corrections
+
+The gate4b entry above records the first reviewed build. The active
+gate4b_review entry pins the revised ordinary and combined outputs and
+shared sources. The verifier rejects a worker event before the matching
+request or a prewrite after receipt. Equal readings and late write
+completion remain valid. A fresh deployment contains only fixture,
+supervisor, harness, oracle and gate4.approval. The wrapper resides outside
+that directory. Only attempt may appear during work, renamed to snapshot
+after clean containment. Initial attempt files are control, worker, harness
+and inventory. Successful verification requires those four plus record,
+record.digest, supervision, origin, custody and observed. Extra names
+fail admission. Directory snapshots cannot establish lifetime exclusivity.
+
+Execution remains **BLOCKED**. The separate verifier timer uses Go
+monotonic time on Darwin. Sleep-inclusive expiry is unresolved. Keep
+release closed pending clock, deployment and runtime review.

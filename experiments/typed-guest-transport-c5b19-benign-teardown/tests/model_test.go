@@ -623,12 +623,19 @@ func TestAttemptMutations(t *testing.T) {
 
 func TestAttemptClocks(t *testing.T) {
 	ctx, a := syntheticAttempt(t, false)
-	// No global time ordering. Worker observations need not share control's watermark.
-	for r := a.Lanes[1]; len(r) > 0; r = r[256:] {
-		binary.BigEndian.PutUint64(r[16:], 100_000_000)
-	}
+	// The worker may observe write completion after control received the reply.
+	worker := a.Lanes[1]
+	binary.BigEndian.PutUint64(worker[len(worker)-256+16:], 100_000_000)
 	if v, err := checkAttempt(ctx, a); err != nil || v != absenceRecorded {
-		t.Fatal("cross-lane timestamp ordering")
+		t.Fatal("unrelated worker completion ordered against control")
+	}
+	for _, tick := range []uint64{1, 100_000_000} {
+		for r := worker; len(r) > 0; r = r[256:] {
+			binary.BigEndian.PutUint64(r[16:], tick)
+		}
+		if v, err := checkAttempt(ctx, a); err == nil || v != invalidAttempt {
+			t.Fatal("worker before request or prewrite after receipt")
+		}
 	}
 	for _, tc := range []struct {
 		kind  byte
@@ -648,6 +655,7 @@ func TestAttemptClocks(t *testing.T) {
 				binary.BigEndian.PutUint64(raw[16:], binary.BigEndian.Uint64(raw[16:])+tc.delta)
 			}
 		}
+		shiftTerminalWorker(&a)
 		if v, err := checkAttempt(ctx, a); (err == nil && v == absenceRecorded) != tc.ok {
 			t.Fatalf("delay %+v: %v", tc, err)
 		}
@@ -659,6 +667,16 @@ func TestAttemptClocks(t *testing.T) {
 
 // The fixture can be cancelled before start or immediately after start.
 // Control ingress supplies the action tick, never a harness timestamp.
+// These fixtures shift the final control exchange as a unit. Keep its
+// corresponding store, prewrite and write result at the same tick.
+func shiftTerminalWorker(a *attemptCapture) {
+	control := a.Lanes[0]
+	tick := binary.BigEndian.Uint64(control[len(control)-256+16:])
+	for r := a.Lanes[1][len(a.Lanes[1])-3*256:]; len(r) > 0; r = r[256:] {
+		binary.BigEndian.PutUint64(r[16:], tick)
+	}
+}
+
 func cancelledAttempt(t *testing.T, beforeStart bool) (attemptContext, attemptCapture) {
 	ctx, a := syntheticAttempt(t, false)
 	raw := a.Lanes[0]
@@ -685,6 +703,7 @@ func cancelledAttempt(t *testing.T, beforeStart bool) (attemptContext, attemptCa
 		}
 	}
 	a.Lanes[0] = raw
+	shiftTerminalWorker(&a)
 	a.Cancel = append([]byte{'C', '5', 'C', 'N', 1, 1, 0, 57}, ctx.Bindings.Attempt[:]...)
 	a.Cancel = append(a.Cancel, ctx.Bindings.Approval[:]...)
 	a.Cancel = append(a.Cancel, ctx.Bindings.Registration[:]...)
@@ -751,6 +770,7 @@ func TestWaitPacingAndBudget(t *testing.T) {
 			binary.BigEndian.PutUint64(out[i+16:], 24_000_100+uint64(index)*tc.step)
 		}
 		a.Lanes[0] = out
+		shiftTerminalWorker(&a)
 		v, err := checkAttempt(ctx, a)
 		if (err == nil && v == absenceRecorded) != tc.ok {
 			t.Fatalf("wait pacing %+v: %v", tc, err)

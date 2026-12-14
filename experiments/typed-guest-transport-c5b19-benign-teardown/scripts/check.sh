@@ -15,7 +15,7 @@ import json,hashlib,sys
 b=Path(sys.argv[1])
 d=json.loads(Path('inputs/ORIGINS.json').read_text())
 ordinary=sys.argv[2]=='ordinary'
-pins=d['gate4b' if ordinary else 'gate4']['sha256']
+pins=d['gate4b_review']['ordinary' if ordinary else 'combined']
 expected=set(pins) | {'SOURCES','bridge-deps','oracle-deps','generated.raw','work.log','SHA256SUMS'}
 def matches(names):
  return names==expected
@@ -23,7 +23,7 @@ if not matches({p.name for p in b.iterdir() if p.is_file() and not p.is_symlink(
  raise SystemExit('unexpected build inventory')
 if matches(expected-{'oracle'}) or matches(expected|{'.extra'}) or (ordinary and matches(expected|{'fixture.asan'})):
  raise SystemExit('inventory negative control failed')
-for root,inventory in [(b,pins),(Path.cwd(),d['gate4b']['sources_excluding_self_and_plan'])]:
+for root,inventory in [(b,pins),(Path.cwd(),d['gate4b_review']['sources_excluding_self_and_plan'])]:
  for name,h in inventory.items():
   if hashlib.sha256((root/name).read_bytes()).hexdigest()!=h: raise SystemExit('inventory mismatch '+name)
 
@@ -32,7 +32,12 @@ out=$(mktemp -d /private/tmp/c519-check.XXXXXXXX)
 echo "build=$build tests=$out"
 for unit in fixture harness; do
   clang -std=c11 -Wall -Wextra -Werror -DC519_TEST "inputs/$unit.c" inputs/clock.c -o "$out/$unit-test"
-  "$out/$unit-test"
+  if [ "$unit" = harness ]; then
+    mkdir "$out/names"
+    (cd "$out/names"; touch fixture supervisor harness oracle gate4.approval; "$out/$unit-test")
+  else
+    "$out/$unit-test"
+  fi
 done
 sh -n scripts/run.sh
 export C519_TRACES="$out/traces"
@@ -130,6 +135,7 @@ for path in sorted((out/'traces').iterdir()):
  st=root.stat()
  origin=be(st.st_dev&0xffffffff,8)+be(st.st_ino,8)+be(1,8)
  proof=be(41,4)+origin[:16]+observations
+ (root/'inventory').write_bytes(b'synthetic')
  (root/'origin').write_bytes(origin)
  (root/'supervision').write_bytes(proof)
  (root/'custody').write_bytes(custody)
@@ -145,6 +151,17 @@ for path in sorted((out/'traces').iterdir()):
  import hashlib
  (root/'record.digest').write_bytes(hashlib.sha256(blocks[4]).digest())
  replay(case,'reaped',True)
+ # Reject impossible causal order without ordering unrelated lane events.
+ worker=(root/'worker').read_bytes()
+ bad=bytearray(worker)
+ for i in range(0,len(blocks[1]),256): bad[i+16:i+24]=be(1,8)
+ (root/'worker').write_bytes(bad)
+ replay(case,'reaped',False)
+ (root/'worker').write_bytes(worker)
+ for extra in ('fixture.asan','.extra','candidate'):
+  (root/extra).touch()
+  replay(case,'reaped',False)
+  (root/extra).unlink()
  # A single attempt cannot use its Supervisor PID for its own child.
  child=next(blocks[0][i+160:i+164] for i in range(0,len(blocks[0]),256) if blocks[0][i+7]==10)
  assert child==be(42,4)

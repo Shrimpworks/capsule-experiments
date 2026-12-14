@@ -1345,14 +1345,14 @@ func (c attemptContext) elapsed(start, end, ns uint64) int {
 }
 
 type attemptReader struct {
-	ctx                    attemptContext
-	control, worker        evidenceLane
-	history                *snapshotHistory
-	frames                 []attemptFrames
-	pending                *attemptFrames
-	record                 []byte
-	faultSeen, uncertain   bool
-	lastApply, requestTick uint64
+	ctx                                  attemptContext
+	control, worker                      evidenceLane
+	history                              *snapshotHistory
+	frames                               []attemptFrames
+	pending                              *attemptFrames
+	record                               []byte
+	faultSeen, uncertain                 bool
+	lastApply, requestTick, prewriteTick uint64
 }
 
 // begin and settle are separate transitions. The worker can describe a
@@ -1392,7 +1392,7 @@ func (r *attemptReader) begin(kind byte, id [32]byte, disposition byte) bool {
 	var edge eventEnvelope
 	if c.Fault.Kind == kind {
 		edge, _ = r.worker.take(26)
-		if !same(edge) || edge.Flags != uint32(c.Fault.Site) {
+		if edge.Tick < req.Tick || !same(edge) || edge.Flags != uint32(c.Fault.Site) {
 			return false
 		}
 		r.faultSeen = true
@@ -1411,7 +1411,7 @@ func (r *attemptReader) begin(kind byte, id [32]byte, disposition byte) bool {
 		}
 	}
 	stored, _ := r.worker.take(27)
-	if !same(stored) || r.worker.bad {
+	if stored.Tick < req.Tick || !same(stored) || r.worker.bad {
 		return false
 	}
 	if c.Fault.Kind == kind && c.elapsed(edge.Tick, stored.Tick, c.Fault.DelayMS*1_000_000) < 0 {
@@ -1432,6 +1432,7 @@ func (r *attemptReader) begin(kind byte, id [32]byte, disposition byte) bool {
 		}
 	} else {
 		reply, worker := r.worker.take(5)
+		r.prewriteTick = reply.Tick
 		written, result := r.worker.take(6)
 		if r.worker.bad || reply.Outcome != stored.Outcome || written.SyscallResult != 98 || written.Errno != 0 {
 			return false
@@ -1454,6 +1455,10 @@ func (r *attemptReader) settle() byte {
 		return 0
 	}
 	arrival, received := r.control.take(7)
+	// Only a matched send constrains its receive. Ties are valid.
+	if arrival.Tick < r.prewriteTick {
+		return 0
+	}
 	// This is a control-to-control bound. Worker timestamps never drive this lane.
 	if r.ctx.Fault.Kind == f.Request[304] && r.ctx.elapsed(r.requestTick, arrival.Tick, r.ctx.Fault.DelayMS*1_000_000) < 0 {
 		return 0
