@@ -15,28 +15,6 @@ ar rcs "$out/effects.a" "$out"/*.o
 clang -std=c11 -Wall -Wextra -Werror -Iinputs tests/handoff.c "$out/effects.a" -o "$out/handoff"
 
 sed 's/^package oracle$/package main/' tests/oracle.go >"$out/oracle.go"
-python3 -I - "$out" <<'PY'
-import sys,hashlib,re
-from pathlib import Path
-out=Path(sys.argv[1])
-d=Path('deployment')
-r=(d/'release.bin').read_bytes()
-peer=(d/'peer.bin').read_bytes()
-owner=(d/'owner.bin').read_bytes()
-H=lambda x:hashlib.sha256(x).digest()
-assert H(r).hex()=='3df761f9e714843423e2e80b385225d1e7b257fe645b39aa9ce1e2ec036d5174'
-assert H(owner).hex()=='9f4d74fd842f57a0837d813c8806b2f0c7ed0704295f48d05c8e0b95fffe5141'
-assert len(peer)==1541 and H(peer)==r[-32:] and peer[4:36]==H((d/'login.plist').read_bytes())
-for i,f in enumerate(['job.plist','harness.entitlements','child.entitlements','custodian.entitlements']):
- assert H((d/f).read_bytes())==r[575+32*i:607+32*i]
-fixed=Path('tests/vectors.bin').read_bytes()
-assert fixed==bytes.fromhex(re.search(r'"(43353139[0-9a-f]+)"',Path('source/store/store_test.go').read_text())[1])[8:248]
-assert owner[4:36]==H(r) and owner[68:84]==fixed[80:96] and owner[116:148]==H(owner[84:100]+fixed)
-with (out/'fixed.go').open('w') as f:
- print("package main",file=f)
- for name,v in [('release',r),('owner',owner),('fixed',fixed),('policy',owner[148:]),('fixture',r[479:511]),('supervisor',r[447:479])]:
-  print('var '+name+'=[...]byte{'+','.join(map(str,v))+'}',file=f)
-PY
 cat >"$out/main.go" <<'GO'
 package main
 
@@ -200,7 +178,7 @@ func expect(p trust, m message, k byte, b []byte) bool {
 	if k == 2 {
 		extra = 1
 	}
-	return m.kind == k && m.keys == 1+n+extra && m.endpoint == (k == 2) && m.rights == n && m.from == peer && len(m.data) <= 8192 && bytes.Equal(m.data, b)
+	return m.kind == k && m.keys == 1+n+extra && m.endpoint == (k == 2) && m.rights == n && m.from == peer && len(m.data) <= 8192 && (b==nil || bytes.Equal(m.data, b))
 }
 func grant(p trust, r, g []byte, id string, now uint64) bool {
 	if len(r) != 767 || len(g) != 180 || !bytes.Equal(sum(r), p.release[:]) ||
@@ -220,11 +198,16 @@ type lineage struct {
 	birth                   uint64
 	micros, parent, session uint32
 	image, token            [32]byte
+ launcher,responsible,former [32]byte
+ constrained bool
+ numer,denom uint32
 }
 
 func replaced(p trust, l lineage) bool {
 	u := binary.BigEndian
-	return l.pid == u.Uint32(p.harness[:]) && l.birth == u.Uint64(p.harness[4:]) &&
+	return l.constrained && bytes.Equal(l.launcher[:],p.harness[48:]) &&
+ bytes.Equal(l.responsible[:],release[415:447]) && bytes.Equal(l.former[:],p.harness[16:48]) &&
+ l.pid == u.Uint32(p.harness[:]) && l.birth == u.Uint64(p.harness[4:]) &&
 		l.micros == u.Uint32(p.harness[12:]) && l.parent == 1 && l.session == u.Uint32(release[77:]) &&
 		bytes.Equal(l.image[:], release[511:543]) && l.token == sha256.Sum256([]byte("audit-verifier")) &&
 		!bytes.Equal(l.token[:], p.harness[16:48])
@@ -235,7 +218,8 @@ func verdict(p trust, raw []byte, files snapshot, id string, l lineage, samples 
 			ok = false
 		}
 	}()
-	if !replaced(p, l) || !shape(raw, true) {
+	if len(files[2].data)!=256 || binary.BigEndian.Uint32(files[2].data[32:])!=l.numer ||
+ binary.BigEndian.Uint32(files[2].data[36:])!=l.denom || !replaced(p, l) || !shape(raw, true) {
 		return false
 	}
 	frames, valid := unpack(raw, 767, 707, 98, 106, 805)
@@ -245,7 +229,7 @@ func verdict(p trust, raw []byte, files snapshot, id string, l lineage, samples 
 	last := binary.BigEndian.Uint64(frames[3][97:105])
 	start := last
 	for i, now := range samples {
-		if now < last || !bool(C.within(C.uint64_t(start), C.uint64_t(now), 125, 3)) {
+		if now < last || !bool(C.within(C.uint64_t(start), C.uint64_t(now), C.uint32_t(l.numer), C.uint32_t(l.denom))) {
 			return false
 		}
 		last = now
@@ -270,9 +254,23 @@ func verdict(p trust, raw []byte, files snapshot, id string, l lineage, samples 
 type evidence struct {
 	boot, raw, ack         []byte
 	t0                     uint64
-	spent, issued, spawned bool
+	spent, presented, durable, issued, spawned bool
 }
 
+// These are separate, deterministic test observations, independent of sender frames.
+func observations(id string,g []byte,files snapshot) trust {
+ var v trust
+ v.station=&key(1).PublicKey;v.service=&key(2).PublicKey
+ v.release=sha256.Sum256(release[:])
+ copy(v.tuple[:],join(g[4:116],[]byte{1,1},g[116:]))
+ for i:=0;i<13;i++ {copy(v.tuple[178+i*16:],join(num(1),num(uint64(i+100))))}
+ copy(v.tuple[194:210],files[4].data[:16])
+ copy(v.harness[:],join(binary.BigEndian.AppendUint32(nil,40),num(50),binary.BigEndian.AppendUint32(nil,1),sum([]byte("audit-h")),release[415:447]))
+ copy(v.custodian[:],join(binary.BigEndian.AppendUint32(nil,43),num(51),binary.BigEndian.AppendUint32(nil,2),sum([]byte("audit-s")),release[543:575]))
+ v.a=sha256.Sum256([]byte("offline-a"+id));v.b=sha256.Sum256([]byte("offline-b"+id))
+ v.nonce=sha256.Sum256([]byte("offline-N"+id))
+ return v
+}
 func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e evidence, ok bool) {
 	var s C.Session
 	var book C.Register
@@ -280,7 +278,10 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 	transfer.writers = 8
 	var seq int
 	order := []byte{1, 2, 3, 4, 5, 6, 9, 10, 7, 8}
-	receiver := p
+	receiver:=observations(id,g,*files)
+ custodian:=observations(id,g,*files)
+ var incoming [11][]byte
+ var lastPeer [2][80]byte
 	deliver := func(frame []byte, from [80]byte, rights int, endpoint bool, want []byte) bool {
 		kind := order[seq]
 		m := message{frame[0], bytes.Clone(frame), 1 + rights, rights, endpoint, from}
@@ -293,19 +294,43 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 		if fault == fmt.Sprintf("order%d", kind) {
 			m.kind = order[(seq+1)%10]
 		}
-		bad := m
+		recipient:=receiver
+ if kind%2==1 {recipient=custodian}
+ if fault==fmt.Sprintf("swap%d",kind){m.from[16]^=1}
+ if fault==fmt.Sprintf("stale%d",kind) {
+    // A valid signature over a different session or prior request digest.
+    signer:=key(2);if kind==5{signer=key(1)}
+    end:=len(m.data)-64;if kind==6{end=97}
+    body:=bytes.Clone(m.data[1:end]);body[0]^=1
+    m.data=join(sign(signer,kind,body),m.data[end+64:])
+    require(signed(&signer.PublicKey,kind,m.data[:end+64],end-1))
+ }
+ if want==nil {
+   var valid bool
+   switch kind {
+   case 4:valid=signed(recipient.service,4,m.data,642) && bytes.Equal(m.data[1:643],join(recipient.tuple[:],recipient.harness[:],recipient.custodian[:],recipient.a[:],recipient.b[:],sum(recipient.nonce[:])))
+   case 5:valid=recipient.common([][]byte{release[:],incoming[4],m.data})
+   case 6:valid=recipient.bootstrap(pipe(release[:],incoming[4],incoming[5],m.data))
+   case 10:valid=checkedAck(recipient,pipe(release[:],incoming[4],incoming[5],incoming[6]),pipe(incoming[9],m.data))
+   case 8:valid=recipient.authenticate(pipe(release[:],incoming[4],incoming[5],incoming[7],m.data),*files,e.t0+2)
+   }
+   if !valid{return false}
+ }
+ idx:=kind%2
+ if incoming[kind]!=nil || (lastPeer[idx]!=[80]byte{} && lastPeer[idx]!=m.from){return false}
+ bad := m
 		bad.keys++
-		require(!expect(receiver, bad, kind, want))
+		require(!expect(recipient, bad, kind, want))
 		bad = m
 		bad.from[0] ^= 1
-		require(!expect(receiver, bad, kind, want))
+		require(!expect(recipient, bad, kind, want))
 		bad = m
 		bad.rights++
-		require(!expect(receiver, bad, kind, want))
-		if !expect(receiver, m, kind, want) {
+		require(!expect(recipient, bad, kind, want))
+		if !expect(recipient, m, kind, want) {
 			return false
 		}
-		seq++
+		lastPeer[idx]=m.from;incoming[kind]=bytes.Clone(m.data);seq++
 		return true
 	}
 	var req [32]byte
@@ -314,7 +339,15 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 		if k >= int(C.FINALIZE) {
 			tick = e.t0 + uint64(k-int(C.FINALIZE))
 		}
-		o := C.Observation{proofs: ^C.uint64_t(0), now: C.uint64_t(tick)}
+		o := C.Observation{proofs:C.required(C.enum_step(k)), now: C.uint64_t(tick)}
+ o.wait=C.WaitSample{pid:41,birth:101,sequence:7,tick:C.uint64_t(tick),exclusive:true,default_chld:true,fixture_absent:true,waited:41}
+ if k==int(C.REAP){
+  w:=files[5].data
+  o.wait.waited=C.int(binary.BigEndian.Uint32(w[20:]))
+  o.wait.error=C.uint(binary.BigEndian.Uint32(w[24:]))
+  o.wait.status=C.uint(binary.BigEndian.Uint32(w[28:]))
+  o.wait.fixture_absent=C.bool(files[7].data[23]==1)
+ }
 		return bool(C.advance(&s, &book, (*C.uint8_t)(&req[0]), C.enum_step(k), o))
 	}
 	timely := func(k int) bool {
@@ -344,7 +377,7 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 		return e, false
 	}
 	q := sign(service, 4, t, h[:], c[:], a, b, sum(p.nonce[:]))
-	if !deliver(q, c, 0, false, q) || !console(q) || !signed(receiver.service, 4, q, 642) ||
+	if !deliver(q, c, 0, false, nil) || !console(q) || !signed(receiver.service, 4, q, 642) ||
 		!bytes.Equal(q[1:643], join(receiver.tuple[:], receiver.harness[:], receiver.custodian[:], receiver.a[:], receiver.b[:], sum(receiver.nonce[:]))) || !step(C.REQUEST) {
 		return e, false
 	}
@@ -357,17 +390,22 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 		return e, false
 	}
 	d := sign(station, 5, req[:], []byte{1})
-	if !deliver(d, h, 0, false, d) || !console(d) || !receiver.common([][]byte{release[:], q, d}) {
-		return e, false
-	}
-	if !timely(6) || !bool(C.deliver(&transfer, C.COPY)) || !step(C.TRANSFER) {
+	valid:=deliver(d,h,0,false,nil) && console(d) && receiver.common([][]byte{release[:],q,d})
+ e.presented=true
+ e.durable=bool(C.persist(&s,C.bool(valid),C.bool(fault!="file"),C.bool(fault!="parent")))
+ if !e.durable{
+  require(!bool(C.persist(&s,true,true,true)) && !bool(s.issued))
+  require(!bool(C.consume(&book,(*C.uint8_t)(&req[0]),true)))
+  return e,false
+ }
+ if !timely(6) || !bool(C.deliver(&transfer, C.COPY)) || !step(C.TRANSFER) {
 		return e, false
 	}
 	token := bytes.Repeat([]byte{42}, 4096)
 	six := join(sign(service, 6, sum(q), sum(d), sum(token)), []byte{16, 0}, token)
 	e.boot = pipe(release[:], q, d, six)
 	e.issued = true
-	if !bool(C.deliver(&transfer, C.ENQUEUE)) || !deliver(six, c, 8, false, six) || !shape(e.boot, false) || !receiver.bootstrap(e.boot) {
+	if !bool(C.deliver(&transfer, C.ENQUEUE)) || !deliver(six, c, 8, false, nil) || !shape(e.boot, false) || !receiver.bootstrap(e.boot) {
 		return e, false
 	}
 	if !bool(C.deliver(&transfer, C.RETURN_CALLBACK)) {
@@ -382,7 +420,7 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 	}
 	ten := sign(service, 10, sum(nine), sum(d))
 	e.ack = pipe(nine, ten)
-	if !deliver(ten, c, 0, false, ten) || !checkedAck(receiver, e.boot, e.ack) || !step(C.DRAINED) {
+	if !deliver(ten, c, 0, false, nil) || !checkedAck(receiver, e.boot, e.ack) || !step(C.DRAINED) {
 		return e, false
 	}
 	if !timely(8) || !step(C.SUPERVISOR) {
@@ -416,12 +454,13 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 	}
 	eight := sign(service, 8, m)
 	e.raw = pipe(release[:], q, d, seven, eight)
-	if !deliver(eight, c, 11, false, eight) || !step(C.SNAPSHOT) || !receiver.authenticate(e.raw, *files, e.t0+2) || !step(C.REPLACE) {
+	if !deliver(eight, c, 11, false, nil) || !step(C.SNAPSHOT) || !receiver.authenticate(e.raw, *files, e.t0+2) || !step(C.REPLACE) {
 		return e, false
 	}
-	l := lineage{40, 50, 1, 1, 3, [32]byte(release[511:543]), sha256.Sum256([]byte("audit-verifier"))}
+	l := lineage{40, 50, 1, 1, 3, [32]byte(release[511:543]), sha256.Sum256([]byte("audit-verifier")),
+ [32]byte(release[415:447]),[32]byte(release[415:447]),sha256.Sum256([]byte("audit-h")),true,125,3}
 	ticks := [4]uint64{e.t0 + 3, e.t0 + 4, e.t0 + 5, e.t0 + 6}
-	for i := 0; i < 7; i++ {
+	for i := 0; i < 13; i++ {
 		bad := l
 		switch i {
 		case 0:
@@ -438,6 +477,12 @@ func workflow(p trust, g []byte, files *snapshot, id string, fault string) (e ev
 			bad.image[0]++
 		case 6:
 			bad.token[0]++
+ case 7:bad.launcher[0]++
+ case 8:bad.responsible[0]++
+ case 9:bad.former[0]++
+ case 10:bad.constrained=false
+ case 11:bad.numer++
+ case 12:bad.denom++
 		}
 		require(!verdict(receiver, e.raw, *files, id, bad, ticks))
 	}
@@ -472,13 +517,23 @@ func auditV2(id string) {
 		require(!grant(p, release[:], g, id, 1500))
 		g[i] ^= 1
 	}
-	for _, k := range []int{0, 3, 4, 5, 6, 8} {
+	for _,fault:=range []string{"file","parent","corrupt5","stale5","order5"} {
+ scratch:=files
+ bad,ok:=workflow(p,g,&scratch,id,fault)
+ require(!ok && bad.spent && bad.presented && !bad.durable && !bad.issued && !bad.spawned)
+ }
+ for _,k:=range []int{4,6,8,10} {
+ scratch:=files
+ bad,ok:=workflow(p,g,&scratch,id,fmt.Sprintf("stale%d",k))
+ require(!ok && bad.spent==(k!=4) && bad.spawned==(k==8))
+ }
+ for _, k := range []int{0, 3, 4, 5, 6, 8} {
 		scratch := files
 		bad, ok := workflow(p, g, &scratch, id, fmt.Sprintf("expiry%d", k))
 		require(!ok && !bad.spawned && bad.spent == (k > 4) && bad.issued == (k > 6))
 	}
 	for i, k := range []int{1, 2, 3, 4, 5, 6, 9, 10, 7, 8} {
-		for _, kind := range []string{"corrupt", "order"} {
+		for _, kind := range []string{"corrupt", "order","swap"} {
 			scratch := files
 			bad, ok := workflow(p, g, &scratch, id, fmt.Sprintf("%s%d", kind, k))
 			require(!ok && bad.spent == (i >= 4) && bad.issued == (i >= 5) && bad.spawned == (i >= 8))
@@ -742,6 +797,58 @@ func verify(id, state string, files *snapshot) bool {
 	return observed[80] == 1 && err == nil && v == absenceRecorded && state == "reaped" && (id == "cancel") == (len(a.Cancel) == 57)
 }
 GO
+gofmt -w "$out/main.go" "$out/oracle.go"
+python3 -I - "$out" <<'PY'
+import sys,hashlib,re
+from pathlib import Path
+out=Path(sys.argv[1])
+d=Path('deployment')
+r=(d/'release.bin').read_bytes()
+peer=(d/'peer.bin').read_bytes()
+owner=(d/'owner.bin').read_bytes()
+H=lambda x:hashlib.sha256(x).digest()
+assert H(r[:255]+r[319:]).hex()=='0942f273cb7fb9ee5e66023e601ae70dbc3a1264c4125411e42c3684d69c932d'
+assert H(owner[:4]+owner[36:]).hex()=='fba43fce79e2f6089865b13cc579614fb2ac51316a7d1d3b8f6ec60be171109a'
+assert len(peer)==1541 and H(peer)==r[-32:] and peer[4:36]==H((d/'login.plist').read_bytes())
+for i,f in enumerate(['job.plist','harness.entitlements','child.entitlements','custodian.entitlements']):
+ assert H((d/f).read_bytes())==r[575+32*i:607+32*i]
+fixed=Path('tests/vectors.bin').read_bytes()
+assert fixed==bytes.fromhex(re.search(r'"(43353139[0-9a-f]+)"',Path('source/store/store_test.go').read_text())[1])[8:248]
+assert owner[4:36]==H(r) and owner[68:84]==fixed[80:96] and owner[116:148]==H(owner[84:100]+fixed)
+def tree(items):
+ h=hashlib.sha256()
+ for name,v in sorted(items.items()):
+  k=name.encode("ascii")
+  h.update(len(k).to_bytes(2,"big")+k+len(v).to_bytes(8,"big")+H(v))
+ return h.digest()
+excluded={"deployment/"+x+".bin" for x in ["release","owner","peer"]}
+paths=list(Path(".").rglob("*"))
+assert not any(p.is_symlink() for p in paths)
+sources={str(p):p.read_bytes() for p in paths if p.is_file() and str(p) not in excluded}
+assert len(sources)==35
+closure={p.name:p.read_bytes() for p in out.glob("*.o")}
+assert len(closure)==7
+closure["oracle.go"]=(out/"oracle.go").read_bytes()
+closure["main.go"]=(out/"main.go").read_bytes()
+closure["flags"]=sources["scripts/build.sh"]
+closure["peer.bin"]=peer
+closure["vector"]=fixed
+import subprocess
+closure["tools"]=b"".join(subprocess.check_output(cmd.split()) for cmd in ["go version","clang -dumpversion","sw_vers -buildVersion","xcrun --show-sdk-version","xcodebuild -version"])
+for inputs,pin in [(sources,r[255:287]),(closure,r[287:319])]:
+ assert tree(inputs)==pin,"changed offline input or closure"
+ for name in inputs:
+  original=inputs[name]
+  inputs[name]=original+b"!"
+  assert tree(inputs)!=pin
+  inputs[name]=original
+  assert tree(inputs)==pin
+print("PASSED source and generated closure pins and restoration",file=sys.stderr)
+with (out/'fixed.go').open('w') as f:
+ print("package main",file=f)
+ for name,v in [('release',r),('owner',owner),('fixed',fixed),('policy',owner[148:]),('fixture',r[479:511]),('supervisor',r[447:479])]:
+  print('var '+name+'=[...]byte{'+','.join(map(str,v))+'}',file=f)
+PY
 gofmt -w "$out"/*.go
 CGO_ENABLED=1 CGO_CFLAGS="-I$PWD/inputs" CGO_LDFLAGS="$out/effects.a" go build -buildvcs=false -trimpath -o "$out/v2-replay" "$out/main.go" "$out/fixed.go" "$out/oracle.go"
 echo "$out"

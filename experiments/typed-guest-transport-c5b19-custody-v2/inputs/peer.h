@@ -17,6 +17,15 @@ enum proof {
 };
 #define BIT(x) (UINT64_C(1) << (x))
 typedef struct {
+    uint64_t tick,birth,sequence;
+    unsigned pid, status, error;
+    int waited;
+    bool fixture_absent, exclusive, default_chld;
+} WaitSample;
+typedef struct {
+    unsigned pid;
+    uint64_t birth,sequence;
+    bool presented, durable, cleanup_attempted;
     enum step next;
     bool uncertain_scope,failed, activated, issued, scoped, locked, supervisor, child, stopped, reaped, redeemed;
     unsigned attempted, uncertain; uint64_t spawn; bool watchdog;
@@ -26,6 +35,7 @@ typedef struct { bool spent; uint8_t request[32]; } Register;
 typedef struct {
     uint64_t proofs, now;
     unsigned close_failures;
+    WaitSample wait;
     bool lost;
 } Observation;
 bool advance(Session *, Register *, const uint8_t[32], enum step, Observation);
@@ -45,12 +55,9 @@ typedef struct {
 } Transfer;
 enum delivery { COPY, ENQUEUE, DROP_LOCAL, RETURN_CALLBACK, SEND_BARRIER, RECEIPT, ACK };
 bool deliver(Transfer *,enum delivery);
-typedef struct {
-    uint64_t tick;
-    unsigned pid;
-    bool fixture_absent, authoritative, exclusive, still_running;
-} WaitSample;
 bool finish_custody(Session *,WaitSample);
+bool persist(Session *,bool,bool,bool);
+bool balance(Session *,bool);
 bool worker_scope(Session *,bool,bool);
 
 bool within(uint64_t,uint64_t,uint32_t,uint32_t);

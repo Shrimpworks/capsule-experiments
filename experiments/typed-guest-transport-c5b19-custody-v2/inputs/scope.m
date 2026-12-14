@@ -9,8 +9,16 @@ bool worker_scope(Session *s,bool begin,bool same_store) {
     s->scoped=begin;
     return true;
 }
+bool balance(Session *s,bool confirmed) {
+    if (!s->scoped || s->cleanup_attempted) return false;
+    s->cleanup_attempted=true;
+    if (confirmed) s->scoped=false;
+    else s->uncertain_scope=true;
+    return confirmed;
+}
 // Model only the worker's access intervals. No bookmark API calls.
 bool scope_change(Session *s,enum step k) {
+    if (s->uncertain_scope && k!=REAP) return false;
     switch(k) {
     case LOCK:
         if (s->locked || s->scoped || !s->supervisor) return false;

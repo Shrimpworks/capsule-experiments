@@ -2,22 +2,34 @@
 // only observed authoritative statuses, never infer them from a close.
 #include "peer.h"
 bool finish_custody(Session *s,WaitSample w) {
-    // In this fixture the original Supervisor is 41 and its child is 42.
-    if (!s->failed || !s->supervisor || !s->spawn || w.pid!=41 ||
-        !w.exclusive || w.tick<s->spawn || w.tick<s->last ||
-        (w.authoritative && w.still_running)) return false;
+    if (!s->supervisor || !s->spawn || w.pid!=s->pid ||
+        w.birth!=s->birth || w.sequence!=s->sequence || w.error ||
+        !w.exclusive || !w.default_chld || w.tick<s->spawn || w.tick<s->last)
+        return false;
     s->last=w.tick;
-    if (!w.authoritative) {
-        if (w.still_running && w.tick-s->spawn>=7000000000ULL && !s->watchdog)
+    if (!w.waited) {
+        if (!w.status && w.tick-s->spawn>=7000000000ULL && !s->watchdog)
             s->watchdog=true;
         return false;
     }
-    if (s->child && !w.fixture_absent) return false;
-    s->child=false;
+    if (w.waited!=(int)s->pid) return false;
+    // A positive wait consumed the child even on abnormal exit.
     s->supervisor=false;
     s->reaped=true;
-    s->locked=s->scoped=false;
-    return true;
+    s->child=!w.fixture_absent;
+    if (w.status || s->watchdog || s->child || w.tick-s->spawn>=7000000000ULL)
+        s->failed=true;
+    return !s->failed;
+}
+bool persist(Session *s,bool valid,bool file_sync,bool parent_sync) {
+    if (s->failed || s->presented || s->next!=TRANSFER) {
+        s->failed=true;
+        return false;
+    }
+    s->presented=true;
+    s->durable=valid && file_sync && parent_sync;
+    if (!s->durable) s->failed=true;
+    return s->durable;
 }
 // A pure transition reducer for the offline successor. No launch entry.
 #include "peer.h"
@@ -28,8 +40,8 @@ uint64_t required(enum step k) {
         [ENDPOINT]=B(PEER)|B(SINGLE)|B(PHASE)|B(QUIET),
         [BIND]=B(PEER)|B(PHASE)|B(CLOCK),
         [REQUEST]=B(PEER)|B(PHASE)|B(SIGNATURE)|B(SEAT)|B(GRANT)|B(CLOCK),
-        [SPEND]=B(PAPER)|B(SEAT)|B(CLOCK)|B(SIGNATURE)|B(SYNCED)|B(PEER)|B(PHASE),
-        [TRANSFER]=B(CLOCK)|B(PEER)|B(PHASE)|B(RIGHTS)|B(ORIGINALS_CLOSED)|B(SIGNATURE),
+        [SPEND]=B(PAPER)|B(SEAT)|B(CLOCK)|B(PHASE),
+        [TRANSFER]=B(CLOCK)|B(PEER)|B(PHASE)|B(RIGHTS)|B(ORIGINALS_CLOSED)|B(SIGNATURE)|B(SYNCED),
         [RECEIVED]=B(PEER)|B(PHASE)|B(CALLBACK_RETURNED)|B(VALIDATED),
         [DRAINED]=B(PEER)|B(PHASE)|B(BARRIER)|B(RELEASED)|B(SIGNATURE)|B(QUIET),
         [SUPERVISOR]=B(LAUNCH)|B(LIMITS)|B(SLOT)|B(IDENTITY)|B(CLOCK)|B(VALIDATED),
@@ -52,9 +64,14 @@ bool advance(Session *s,Register *book,const uint8_t request[32],enum step k,Obs
     bool ok=(o.proofs&required(k))==required(k);
     if (o.lost) { s->activated=false; if (k==HELLO) goto fail; }
     if (k==SPEND && !consume(book,request,ok)) goto fail;
+    if (k==TRANSFER && (!s->presented || !s->durable)) goto fail;
     if (!ok || (needs_original(k) && !service_step(s,k))) goto fail;
     switch(k) {
     case SUPERVISOR:
+        if (!o.now || !o.wait.pid || o.wait.pid>INT32_MAX || !o.wait.birth || !o.wait.sequence) goto fail;
+        s->pid=o.wait.pid;
+        s->birth=o.wait.birth;
+        s->sequence=o.wait.sequence;
         s->supervisor=true;
         s->spawn=o.now;
         // Successful simulated spawn precedes closure. Preserve outstanding custody.
@@ -69,7 +86,7 @@ bool advance(Session *s,Register *book,const uint8_t request[32],enum step k,Obs
     case LOCK: case REVOKE: case FIXTURE: case REAP:
         if (!scope_change(s,k)) goto fail;
         if (k==FIXTURE) s->child=true;
-        if (k==REAP) {s->reaped=true;s->child=s->supervisor=false;}
+        if (k==REAP && !finish_custody(s,o.wait)) goto fail;
         break;
     case STOP: s->stopped=true; break;
     case FINALIZE: if (s->uncertain_scope || s->scoped) goto fail; s->t0=o.now; break;

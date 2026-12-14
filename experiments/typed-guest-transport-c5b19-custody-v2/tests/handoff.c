@@ -8,6 +8,10 @@
 
 static const uint8_t digest[32]={43};
 
+static WaitSample sample(uint64_t now) {
+    return (WaitSample){.pid=41,.birth=101,.sequence=7,.waited=41,
+        .exclusive=true,.default_chld=true,.fixture_absent=true,.tick=now};
+}
 static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,uint64_t delay) {
     Session s={0};
     Register book={0};
@@ -17,6 +21,8 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
         if(k==SUPERVISOR) o.close_failures=mask;
         if(k==REAP && !clean) o.proofs&=~BIT(EXACT_STATUS);
         if(k==VERIFY) o.now=100+FINALIZE+delay;
+        o.wait=sample(o.now);
+        if (k==TRANSFER) assert(persist(&s,true,true,true));
         bool accepted=advance(&s,&book,digest,k,o);
         if (accepted && k==FIXTURE) {
 
@@ -31,23 +37,23 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
                 assert(s.stopped && s.reaped);
             if (s.supervisor) {
                 assert(s.spawn==100+SUPERVISOR && s.attempted==1023 && s.uncertain==mask);
-                WaitSample w={.pid=41,.tick=s.spawn+6999999999ULL,
-                    .exclusive=true,.still_running=true};
+                WaitSample w=sample(s.spawn+6999999999ULL);
+                w.waited=0;
                 assert(!finish_custody(&s,w) && !s.watchdog);
                 if (clean) {
-                    w.authoritative=true;
-                    w.fixture_absent=true;
-                    w.still_running=false;
-                    assert(finish_custody(&s,w) && !s.watchdog);
-                    assert(!finish_custody(&s,w));
+                    w.waited=41;
+                    assert(!finish_custody(&s,w) && !s.watchdog);
                 } else {
                     ++w.tick;
-                    w.pid=42;
-                    assert(!finish_custody(&s,w) && !s.watchdog);
-                    w.pid=41;
-                    w.exclusive=false;
-                    assert(!finish_custody(&s,w) && !s.watchdog);
-                    w.exclusive=true;
+                    for (int variant=0;variant<5;variant++) {
+                        WaitSample z=w;
+                        if (!variant) z.pid=42;
+                        if (variant==1) z.exclusive=false;
+                        if (variant==2) z.default_chld=false;
+                        if (variant==3) z.birth++;
+                        if (variant==4) z.sequence++;
+                        assert(!finish_custody(&s,z) && !s.watchdog);
+                    }
                     assert(!finish_custody(&s,w) && s.watchdog);
                     assert(!finish_custody(&s,w) && s.watchdog);
                 }
@@ -61,9 +67,34 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
 }
 
 int main(void) {
+    for (int i=0;i<7;i++) {
+        Session s={.supervisor=true,.spawn=1,.pid=41,.birth=101,.sequence=7};
+        WaitSample w=sample(10);
+        if (i==0) w.error=1;
+        if (i==1) w.waited=-1;
+        if (i==2) w.waited=42;
+        if (i==3) w.fixture_absent=false;
+        if (i==4) w.status=1;
+        if (i==5) w.tick=7000000001ULL;
+        if (i==6) w.default_chld=false;
+        assert(!finish_custody(&s,w));
+        assert(s.reaped==(i>=3 && i<=5));
+    }
+    for (int i=0;i<3;i++) {
+        Session s={.next=TRANSFER};
+        assert(!persist(&s,i!=0,i!=1,i!=2));
+        assert(s.presented && !s.durable && !s.issued && !persist(&s,true,true,true));
+    }
+    for (int k=LOCK;k<=FIXTURE;k++) {
+        Session s={.supervisor=true,.next=k,.scoped=true,.locked=true};
+        Observation o={.proofs=UINT64_MAX};
+        assert(!worker_scope(&s,true,false));
+        assert(!advance(&s,NULL,digest,k,o) && s.failed && !s.child);
+        assert(balance(&s,true) && !balance(&s,true) && s.uncertain_scope);
+    }
     for (int leak=0;leak<2;leak++) {
-        Session s={.child=true,.supervisor=true,.locked=true,.next=STOP};
-        Register book={0}; Observation o={.proofs=UINT64_MAX,.now=1};
+        Session s={.child=true,.supervisor=true,.locked=true,.next=STOP,.pid=41,.birth=101,.sequence=7,.spawn=1};
+        Register book={0}; Observation o={.proofs=UINT64_MAX,.now=2,.wait=sample(2)};
         assert(worker_scope(&s,true,leak)==(bool)leak);
         if (!leak) assert(!worker_scope(&s,true,true));
         assert(advance(&s,&book,digest,STOP,o) && s.stopped);
@@ -93,7 +124,11 @@ int main(void) {
         for(unsigned b=0;b<PROOFS;b++)
             if(required(k)&BIT(b)) assert(!run(k,BIT(b),0,true,-1,100));
         Session s={0}; Register r={0}; Observation o={.proofs=UINT64_MAX,.now=123};
-        for(int j=0;j<=k;j++) assert(advance(&s,&r,digest,j,o));
+        o.wait=sample(o.now);
+        for(int j=0;j<=k;j++) {
+            if(j==TRANSFER) assert(persist(&s,true,true,true));
+            assert(advance(&s,&r,digest,j,o));
+        }
         assert(!advance(&s,&r,digest,k,o));
         assert(run(-1,0,0,true,k,100)==(k>SNAPSHOT));
     }
