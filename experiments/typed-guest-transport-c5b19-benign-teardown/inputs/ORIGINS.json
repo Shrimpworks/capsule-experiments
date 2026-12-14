@@ -2515,5 +2515,20 @@
       "tests/model_test.go": "833a7a8297068f743bc6416b7de65ea5238dd6dec5cfaa51f0858f96553d7adb",
       "tests/oracle_test.go": "101cac72f3628678274f779ec237b126b6756aef47d1f15ed8f9cfc567cd15e4"
     }
+  },
+  "d1_admission_correction": {
+    "reviewed_commit": "6785afd2a6d1a3929bf240fdf5114e0a998ca385",
+    "independent_review_4": "BLOCKED",
+    "finding": "Identity settlement and start shared a tick in the cancellation test, masking an independent admission tie.",
+    "test": "go test -count=1 -run '^TestAdmissionCancellationTie$' ./tests",
+    "matrix": "Identity applied at tick 100, start at 101, cancellation at 101 or 102.",
+    "red": "The admission tie returned absenceRecorded (2), nil error. Next tick passed.",
+    "green": "The tied trace returns invalidAttempt with error and the next tick returns absenceRecorded. The earlier stop versus reply check remains in place.",
+    "implementation_sha256": {
+      "go.mod": "5f40cde18c2d82fe5d57f3a8822377c12e473f1026f174165dfecd126bea3eeb",
+      "tests/oracle.go": "64fd817f8c530dfed7340f034ec36a45ab33157f2af443ee10a5e660f6c6fe26",
+      "tests/model_test.go": "b3556831dc46ea39ba4bde72eeffb8abf9a75e7548e544c53e9615db1a20597e",
+      "tests/oracle_test.go": "101cac72f3628678274f779ec237b126b6756aef47d1f15ed8f9cfc567cd15e4"
+    }
   }
 }

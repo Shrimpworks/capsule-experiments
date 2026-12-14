@@ -1888,3 +1888,16 @@ regression matrix and revised hashes. The earlier `d1_v1` hashes describe
 the reviewed candidate. All 23 negative captures were rejected again and all
 18 selected mutations still failed their named tests on the correction.
 Independent acceptance remains open. D2 and any child run remain on hold.
+
+### D1 admission tie
+
+Review 4 confirmed the pending timing fix and returned `BLOCKED` on
+`6785afd2a6d1a3929bf240fdf5114e0a998ca385`. Accept the finding.
+The previous same-tick test exercised the reply check. With identity applied
+one tick earlier, the checker allowed admission and cancellation on the same
+tick. The finite D1 corpus conservatively rejects this ambiguous history
+under the experiment plan's stop precedence rule. Lane sequence still orders
+events. The tie alone cannot prove when cancellation became available.
+`TestAdmissionCancellationTie` also confirms the following tick remains valid.
+See `inputs/ORIGINS.json` under `d1_admission_correction` for the red and green
+outcomes and hashes. The project completion plan tracks independent acceptance.

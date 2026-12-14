@@ -1677,6 +1677,12 @@ func (r *attemptReader) trigger(endpoint uint64, cancel []byte) (uint64, bool) {
 		if start == 0 {
 			anchor = endpoint
 		}
+		// For the finite corpus, stop wins a tie at final admission even
+		// when identity settled on a previous tick. A later lane index
+		// alone cannot resolve that race in favor of starting.
+		if start != 0 && e.Tick <= start {
+			return 0, false
+		}
 		if r.pending == nil && e.Tick <= r.lastApply {
 			return 0, false
 		}

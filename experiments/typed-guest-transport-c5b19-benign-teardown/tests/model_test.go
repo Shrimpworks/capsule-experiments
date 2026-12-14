@@ -1620,3 +1620,25 @@ func TestPendingCleanupTiming(t *testing.T) {
 		}
 	}
 }
+
+func TestAdmissionCancellationTie(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset uint64
+		want   attemptVerdict
+	}{
+		{"same-tick", 0, invalidAttempt},
+		{"next-tick", 1, absenceRecorded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := confirmedScript(t)
+			x.tick++ // Separate identity settlement from the admission decision.
+			x.start(0)
+			x.tick += tc.offset
+			x.cancel()
+			x.stop()
+			x.write(3, 1, true, 1)
+			x.expect(tc.want)
+		})
+	}
+}
