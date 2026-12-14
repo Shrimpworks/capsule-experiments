@@ -2373,3 +2373,13 @@ for a successful run. Gate 4 remains BLOCKED for live admission.
   and potential subprocess paths still require independent review.
   Include indirect imports from otool -Iv alongside nm, especially for Go.
   Neither the linked-waiter premise nor owner authorization is enabled.
+
+### Inherited channels
+
+Before worker enrollment, Supervisor compares FDs 4 and 5 to the distinct
+empty owned control and worker files relative to FD 3. It rejects aliasing,
+append mode, incorrect access and unexpected file types. FD 6 must be a
+read-only FIFO. The shared predicate is exercised against synthetic modes,
+swapped identities and aliases. The instrumented configuration remains
+compile-only pending separate resolution of sanitizer pre-main behavior.
+No live authorization has been supplied.

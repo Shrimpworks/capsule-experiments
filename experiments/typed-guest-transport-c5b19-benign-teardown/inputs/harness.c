@@ -204,6 +204,19 @@ static bool inspect_receipt(Inventory *inv,const char *id,char **env) {
         s.st_size!=32 || read(auth,receipt,sizeof receipt)!=32 || close(auth)) return false;
     return root_unchanged(inv) && matches(inv,id,env,receipt,32);
 }
+#if defined(C519_SUPERVISOR) || defined(C519_TEST)
+static bool valid_channels(const struct stat actual[3],const struct stat names[2],const int flags[3]) {
+    for (int i=0;i<2;i++) {
+        const struct stat *s=&actual[i];
+        if (!same(s,&names[i]) || !S_ISREG(s->st_mode) ||
+            s->st_uid!=geteuid() || (s->st_mode&07777)!=0600 ||
+            s->st_nlink!=1 || s->st_size!=0 || flags[i]<0 ||
+            (flags[i]&(O_ACCMODE|O_APPEND))!=O_WRONLY) return false;
+    }
+    return !same(&actual[0],&actual[1]) && S_ISFIFO(actual[2].st_mode) &&
+        flags[2]>=0 && (flags[2]&O_ACCMODE)==O_RDONLY;
+}
+#endif
 #ifndef C519_TEST
 #include <mach-o/dyld.h>
 static bool self_path_matches(const Inventory *inv) {
@@ -265,6 +278,15 @@ int main(int argc,char **argv,char **env) {
     if (argc!=2 || !select_case(argv[1],&test) || !attest(&inv,argv[1],env) ||
         !private_dir(3,&a) || lstat("attempt",&b) || !same(&a,&b)) return 1;
     for (int fd=3;fd<=6;fd++) if (fcntl(fd,F_SETFD,FD_CLOEXEC)) return 1;
+    struct stat actual[3],names[2];
+    int flags[3];
+    for (int i=0;i<3;i++) {
+        if (fstat(4+i,&actual[i])) return 1;
+        flags[i]=fcntl(4+i,F_GETFL);
+    }
+    if (fstatat(3,"control",names,AT_SYMLINK_NOFOLLOW) ||
+        fstatat(3,"worker",names+1,AT_SYMLINK_NOFOLLOW) ||
+        !valid_channels(actual,names,flags)) return 1;
     Frozen f={.bindings=fixed,.kind=test.kind,.site=test.site,.delay=test.ms};
     memcpy(f.fixture,inv.digest[0],32);
     memcpy(f.supervisor,inv.digest[1],32);
@@ -411,6 +433,30 @@ int main(void) {
     char *env[]={NULL},*dirty[]={"x",NULL};
     for (int i=0;i<32;i++)
         assert(ready_to_retire(i&1,i&2,i&4,i&8,i&16)==(i==31));
+    struct stat channels[3]={{0}},names[2]={{0}};
+    int modes[3]={O_WRONLY,O_WRONLY,O_RDONLY};
+    for (int i=0;i<2;i++) {
+        channels[i].st_mode=S_IFREG|0600;
+        channels[i].st_uid=geteuid();
+        channels[i].st_ino=10+i;
+        channels[i].st_nlink=1;
+        names[i]=channels[i];
+    }
+    channels[2].st_mode=S_IFIFO;
+    assert(valid_channels(channels,names,modes));
+    for (int i=0;i<3;i++) {
+        int saved=modes[i];
+        modes[i]=O_RDWR;
+        assert(!valid_channels(channels,names,modes));
+        modes[i]=saved;
+    }
+    channels[2].st_mode=S_IFREG;
+    assert(!valid_channels(channels,names,modes));
+    channels[2].st_mode=S_IFIFO;
+    names[0].st_ino++;
+    assert(!valid_channels(channels,names,modes));
+    channels[0]=channels[1];
+    assert(!valid_channels(channels,names,modes));
     int copies[]={10,11,12,13};
     assert(release_sources(copies,7) && closed_fds==0x3c80);
     Inventory measured={0};
