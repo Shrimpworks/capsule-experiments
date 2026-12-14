@@ -230,20 +230,52 @@ func verify() bool {
  } else {require(bytes.Equal(raw[48:60],make([]byte,12)))}
  return observed[80]==1 && err==nil && v==absenceRecorded && os.Args[2]=="reaped" && (id=="cancel")== (len(a.Cancel)==57)
 }
+// The Go ticker only schedules checks. The same continuous clock as the
+// native lanes decides expiry, including the last sample after a wake.
+type budget struct {
+ clock C.Clock
+ start uint64
+ valid bool
+}
+func newBudget(n,d uint32) (b budget) {
+ b.valid=bool(C.clock_init(&b.clock,C.uint32_t(n),C.uint32_t(d)))
+ return
+}
+func (b *budget) sample(now uint64) bool {
+ if b.start==0 {b.start=now}
+ b.valid=b.valid && bool(C.sample_tick(&b.clock,C.uint64_t(now))) &&
+  C.elapsed(&b.clock,C.uint64_t(b.start),C.uint64_t(now),9000)==-1
+ return b.valid
+}
 func main(){
+ var clock C.Clock
+ if !bool(C.continuous_init(&clock)) {os.Exit(124)}
+ b:=newBudget(uint32(clock.numer),uint32(clock.denom))
+ check:=func(){if !b.sample(uint64(C.continuous_tick())) {os.Exit(124)}}
+ check()
  done:=make(chan bool,1)
- deadline:=time.Now().Add(9*time.Second)
- timer:=time.NewTimer(time.Until(deadline))
+ wake:=time.NewTicker(time.Millisecond)
  go func(){defer func(){if recover()!=nil {done<-false}}();done<-verify()}()
- select {case ok:=<-done: if !time.Now().Before(deadline){os.Exit(124)};if ok{return};case <-timer.C: os.Exit(124)}
- // Never wait on an inherited diagnostic descriptor on the timeout path.
- os.Exit(1)
+ for {
+  select {
+  case ok:=<-done:
+   check()
+   if ok{return}
+   os.Exit(1)
+  case <-wake.C:
+   check()
+  }
+ }
 }
 GO
 python3 -I - "$out" "$mode" <<'PY'
 from pathlib import Path
 import sys,hashlib
 out=Path(sys.argv[1])
+# Embed the existing clock implementation in the generated verifier.
+main=out/'main.go'
+clock=Path('inputs/clock.c').read_text().replace('#include "clock.h"',Path('inputs/clock.h').read_text())
+main.write_text(main.read_text().replace('package main','package main\n/*\n'+clock+'\n*/\nimport "C"',1))
 base=(out/'fixed.go').read_text()
 for suffix in (('',) if sys.argv[2]=='ordinary' else ('','.asan')):
  with (out/('fixed'+suffix+'.go')).open('w') as f:
@@ -253,23 +285,34 @@ for suffix in (('',) if sys.argv[2]=='ordinary' else ('','.asan')):
    print('var '+name+'=[32]byte{'+','.join(map(str,digest))+'}',file=f)
 PY
 set -- "$out/oracle.go" "$out/fixed.go" "$out/main.go"
-CGO_ENABLED=0 go list -deps -json "$@" >"$out/oracle-deps"
-CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle" "$@"
+CGO_ENABLED=1 go list -deps -json "$@" >"$out/oracle-deps"
+verifier() {
+  image=$1
+  shift
+  CGO_ENABLED=1 go build -a -work -ldflags='-buildid= -w -linkmode=external' -trimpath -buildvcs=false -o "$out/$image" "$@" 2>"$out/$image.work" || { cat "$out/$image.work" >&2; exit 1; }
+}
+verifier oracle "$@"
 if [ "$mode" = combined ]; then
-  CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle.asan" "$out/oracle.go" "$out/fixed.asan.go" "$out/main.go"
+  verifier oracle.asan "$out/oracle.go" "$out/fixed.asan.go" "$out/main.go"
 fi
-python3 -I - "$out" <<'PY'
+python3 -I - "$out" "$mode" <<'PY'
 import hashlib,pathlib,sys,json
 out=pathlib.Path(sys.argv[1])
-work=pathlib.Path((out/'work.log').read_text().splitlines()[0].removeprefix('WORK='))
-if not work.is_absolute() or not work.is_dir(): raise SystemExit("missing retained build")
-units=sorted(p for p in work.glob('b*/*') if p.suffix in ('.go','.h','.c','.s','.S') and p.is_file())
-if not any(p.name=='bridge.cgo1.go' for p in units): raise SystemExit("missing cgo bridge")
 def sha(b): return hashlib.sha256(b).hexdigest()
-def normalized(p):
- return p.read_bytes().replace(str(work).encode(),b'$WORK').replace(str(pathlib.Path.cwd()).encode(),b'$SRC')
-(out/'generated.raw').write_text(''.join(sha(p.read_bytes())+'  '+str(p)+'\n' for p in units))
-(out/'generated.normalized').write_text(''.join(sha(normalized(p))+'  '+str(p.relative_to(work))+'\n' for p in units))
+logs=['work.log','oracle.work']
+if sys.argv[2]=='combined': logs.append('oracle.asan.work')
+with (out/'generated.raw').open('w') as raw:
+ for log in logs:
+  work=pathlib.Path((out/log).read_text().splitlines()[0].removeprefix('WORK='))
+  if not work.is_absolute() or not work.is_dir(): raise SystemExit("missing retained build")
+  units=sorted(p for p in work.glob('b*/*') if p.suffix in ('.go','.h','.c','.s','.S') and p.is_file())
+  required='bridge.cgo1.go' if log=='work.log' else 'main.cgo1.go'
+  if not any(p.name==required for p in units): raise SystemExit("missing cgo unit "+required)
+  def normalized(p):
+   return p.read_bytes().replace(str(work).encode(),b'$WORK').replace(str(out).encode(),b'$OUT').replace(str(pathlib.Path.cwd()).encode(),b'$SRC')
+  raw.writelines(sha(p.read_bytes())+'  '+str(p)+'\n' for p in units)
+  name='generated.normalized' if log=='work.log' else log+'.normalized'
+  (out/name).write_text(''.join(sha(normalized(p))+'  '+str(p.relative_to(work))+'\n' for p in units))
 files={}
 for lane in ('bridge','oracle'):
  text=(out/(lane+'-deps')).read_text().strip()
@@ -294,6 +337,7 @@ PY
  if [ "$mode" = combined ]; then set -- "$@" fixture.asan harness.asan supervisor.asan oracle.asan; fi
  for file do
    chmod 500 "$file"
+   dyld_info -uuid -dependents "$file" >/dev/null
    otool -L "$file" >"$file.libs"
    nm -m "$file" >"$file.symbols"
    nm -u "$file" >"$file.imports"

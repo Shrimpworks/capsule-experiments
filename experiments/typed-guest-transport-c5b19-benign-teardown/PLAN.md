@@ -2442,3 +2442,26 @@ fail admission. Directory snapshots cannot establish lifetime exclusivity.
 Execution remains **BLOCKED**. The separate verifier timer uses Go
 monotonic time on Darwin. Sleep-inclusive expiry is unresolved. Keep
 release closed pending clock, deployment and runtime review.
+
+### Gate 4B continuous verifier clock and custody checks
+
+The active gate4b_clock inventory replaces gate4b_review for this build.
+Reuse inputs/clock.c and clock.h inside the generated post-reap verifier
+through the pinned Go cgo toolchain. The external link omits DWARF and
+retains symbols. Inspect each oracle work log and normalized generated
+inventory alongside the bridge. The ordinary build has 31 portable
+entries and the combined build has 56. No new Go module, external ABI,
+helper, grant, transport, process or launch authority is introduced.
+
+The nine-second limit begins in verifier main. Go ticker events schedule
+one-millisecond checks. Only continuous samples decide expiry, including
+the final decision. Invalid timebase, zero, regression and elapsed time
+at or beyond nine seconds fail closed. This is an in-process budget,
+without a guarantee of scheduling while asleep or while blocked in the OS.
+The new direct call-site check uses the indirect table and disassembly
+of the four ordinary images. It cannot establish dynamic library behavior.
+The directory tests use disposable empty placeholders.
+
+Both configurations remain **BLOCKED** for live execution. Same-user
+immutability, pre-main loader state, lifetime waiter and disposition
+exclusion and a separate reviewed release mechanism remain unresolved.

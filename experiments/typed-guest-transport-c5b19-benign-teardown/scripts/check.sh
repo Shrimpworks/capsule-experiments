@@ -15,15 +15,17 @@ import json,hashlib,sys
 b=Path(sys.argv[1])
 d=json.loads(Path('inputs/ORIGINS.json').read_text())
 ordinary=sys.argv[2]=='ordinary'
-pins=d['gate4b_review']['ordinary' if ordinary else 'combined']
+pins=d['gate4b_clock']['ordinary' if ordinary else 'combined']
 expected=set(pins) | {'SOURCES','bridge-deps','oracle-deps','generated.raw','work.log','SHA256SUMS'}
+expected.add('oracle.work')
+if not ordinary: expected.add('oracle.asan.work')
 def matches(names):
  return names==expected
 if not matches({p.name for p in b.iterdir() if p.is_file() and not p.is_symlink()}) or any(p.is_symlink() or not p.is_file() for p in b.iterdir()):
  raise SystemExit('unexpected build inventory')
 if matches(expected-{'oracle'}) or matches(expected|{'.extra'}) or (ordinary and matches(expected|{'fixture.asan'})):
  raise SystemExit('inventory negative control failed')
-for root,inventory in [(b,pins),(Path.cwd(),d['gate4b_review']['sources_excluding_self_and_plan'])]:
+for root,inventory in [(b,pins),(Path.cwd(),d['gate4b_clock']['sources_excluding_self_and_plan'])]:
  for name,h in inventory.items():
   if hashlib.sha256((root/name).read_bytes()).hexdigest()!=h: raise SystemExit('inventory mismatch '+name)
 
@@ -39,6 +41,65 @@ for unit in fixture harness; do
     "$out/$unit-test"
   fi
 done
+# Resolve branch targets through the actual arm64 stubs. This bounds only
+# direct call sites in our pinned ordinary bytes, never shared-cache behavior.
+python3 -I - "$build" <<'PY'
+import pathlib,re,subprocess,sys
+b=pathlib.Path(sys.argv[1])
+runtime={'_execve':['_syscall.libc_execve_trampoline.abi0'],
+         '_kill':['_runtime.raiseproc_trampoline.abi0'],
+         '_sigaction':['_runtime.sigaction_trampoline.abi0']}
+expected={
+ 'harness':{'_waitpid':['_reap'],'_kill':['_reap'],'_sigaction':['_exclusive'],
+            '_posix_spawn':['_main','_replace_with_verifier']},
+ 'supervisor':{**runtime,'_waitpid':['_probe'],'_posix_spawn':['_create_child'],
+               '_kill':['_cleanup',*runtime['_kill']],
+               '_sigaction':['_c519_supervise',*runtime['_sigaction'],'_waiter_premise']},
+ 'oracle':runtime,'fixture':{'_sigaction':['_enter']}}
+for image,want in expected.items():
+ rows=(b/(image+'.indirect')).read_text().splitlines()
+ if not rows[1].startswith('Indirect symbols for (__TEXT,__stubs) '): raise SystemExit(image)
+ stubs={}
+ for row in rows[3:3+int(rows[1].split()[-2])]:
+  address,_,name=row.split()
+  if name in {'_waitpid','_wait4','_wait','_waitid','_posix_spawn','_execve','_kill','_sigaction','_fork','_vfork'}:
+   stubs[int(address,16)]=name
+ got={name:[] for name in stubs.values()}
+ symbol=None
+ for line in subprocess.check_output(['otool','-tvV',str(b/image)],text=True).splitlines():
+  if line.endswith(':'): symbol=line[:-1]
+  m=re.match(r'^[0-9a-f]+\s+(?:bl|b)\s+(0x[0-9a-f]+)',line)
+  if m and int(m[1],16) in stubs: got[stubs[int(m[1],16)]].append(symbol)
+ if {k:sorted(v) for k,v in got.items()}!=want: raise SystemExit(str((image,got)))
+print("PASSED ordinary direct custody call sites")
+PY
+# Exercise just the directory predicates with empty placeholders.
+python3 -I - "$out/names.c" <<'PY'
+from pathlib import Path
+import sys
+s=Path("inputs/harness.c").read_text()
+Path(sys.argv[1]).write_text("""#include <dirent.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <string.h>
+"""+s[s.index("static bool exact_names("):s.index("#ifndef C519_SUPERVISOR\ntypedef struct { pid_t created;")]+"""
+int main(void) {
+ return deployment_names("attempt") && initial_files() ? 0 : 1;
+}
+""")
+PY
+clang -std=c11 -Wall -Wextra -Werror "$out/names.c" -o "$out/name-test"
+(
+ cd "$out/names"
+ mkdir "$out/unused"
+ mv fixture.asan "$out/unused/"
+ touch attempt/control attempt/worker attempt/harness attempt/inventory
+ "$out/name-test"
+ touch attempt/.extra
+ if "$out/name-test"; then exit 1; else test $? = 1; fi
+ mv attempt/.extra attempt/inventory "$out/unused/"
+ if "$out/name-test"; then exit 1; else test $? = 1; fi
+)
 sh -n scripts/run.sh
 export C519_TRACES="$out/traces"
 mkdir "$C519_TRACES"
@@ -76,7 +137,36 @@ python3 "$out/mut3.py" "$out"
 sed -e 's/^var fixture=.*/var fixture=[32]byte{44}/' -e 's/^var supervisor=.*/var supervisor=[32]byte{55}/' "$build/fixed.go" >"$out/synthetic.go"
 cp "$build/oracle.go" "$out/"
 sed 's/^const synthetic = false$/const synthetic = true/' "$build/main.go" >"$out/main.go"
-CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$out/replay" "$out/main.go" "$out/synthetic.go" "$out/oracle.go"
+cat >"$out/budget_test.go" <<'GO'
+package main
+import "testing"
+
+func TestBudget(t *testing.T) {
+ for _,tc:=range []struct{
+  name string
+  n,d uint32
+  ticks []uint64
+  want bool
+ }{
+  {"before",125,3,[]uint64{1,216000000},true},
+  {"equal samples",1,1,[]uint64{1,1,1},true},
+  {"at",125,3,[]uint64{1,216000001},false},
+  {"resume after sleep",125,3,[]uint64{1,2,300000000},false},
+  {"regression",1,1,[]uint64{1,3,2},false},
+  {"zero",1,1,[]uint64{0},false},
+  {"bad numerator",0,1,[]uint64{1},false},
+  {"bad denominator",1,0,[]uint64{1},false},
+  {"wide",^uint32(0),1,[]uint64{1,^uint64(0)},false},
+ } {
+  b:=newBudget(tc.n,tc.d)
+  for _,tick:=range tc.ticks { b.sample(tick) }
+  if b.valid!=tc.want {t.Fatal(tc.name)}
+  if !tc.want && b.sample(4) {t.Fatal("revived",tc.name)}
+ }
+}
+GO
+CGO_ENABLED=1 go test -count=1 "$out/main.go" "$out/synthetic.go" "$out/oracle.go" "$out/budget_test.go"
+CGO_ENABLED=1 go build -trimpath -buildvcs=false -o "$out/replay" "$out/main.go" "$out/synthetic.go" "$out/oracle.go"
 # Keep the accepted D3 traces untouched. Change only the fake cancel
 # arrival in a private simulation to match the harness delivery schedule.
 sed 's/if (scenario("startTie")) sim.cancel_at=sim.now;/if (scenario("cancel")) sim.cancel_at=12000001;/' inputs/supervisor.c >"$out/delayed.c"
