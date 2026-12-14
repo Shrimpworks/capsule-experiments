@@ -3510,5 +3510,60 @@
         "unsafe"
       ]
     }
+  },
+  "gate4b": {
+    "base": "0bf4f96f50ece3fc901602c11a8479a983a283d9",
+    "sha256": {
+      "bindings.h": "db05cb9868861ebf69cae2f041fc8de929eb0b7544ce3a7549540bb4aaf3afd9",
+      "d2.a": "9faf393f3fed9a1ee6b3d969f202cd00db2de57b330915972e47b73077e6c699",
+      "d2.h": "465c991de633b834947ec07df1c5eec86aae24e992ff9ab9648b6885778b07bc",
+      "fixed.go": "700829a7a4a65094a7793634e0d9295c42216316d0bcc6ad89b8462b1dfd8359",
+      "fixture": "4a7d83931c926b4107d0b2c658df79ff1cbcbcce3e24241fe624956eb92328e7",
+      "fixture.imports": "9cfafe52d7969bed5d52e568f10775fb7bc513209e6dcc5cfe203cadd7650192",
+      "fixture.indirect": "9c50a47d08c0a68207f58e14f879e50055e2a63fedc1dd3c250d7d34bbd78baf",
+      "fixture.libs": "e924bd5e93e4dbed68b18ede73ec54b9d8d29e87a2ef6356feb8d85b9dc55293",
+      "fixture.symbols": "7bf2dea2c10878232b8799fee1fa6757116cf6d5756799a953c078c55a385929",
+      "generated.normalized": "424a40a26c31654db18971c2778e91b039eccb56416fd0917066d5b543bdf331",
+      "go-inputs": "77c9953d998ee240a2588512ceb0998a5dc11eaa9ca1ed1ea453321aa6fe4583",
+      "harness": "ae6a7b5689b560ef057767f41f2edb75eb46cc761ee0c07ba3cacc660669bf8f",
+      "harness.imports": "0c4075ab6d22f6003b87947293870f0d4e4763ee190e26fd88fd4adc90e2ea5c",
+      "harness.indirect": "9d21fb703d7722789fccb163257e030ebf32cf0975f91c026bc2d740ed8ea63c",
+      "harness.libs": "36303ac20a7c6e8f1ceb6b844ef440983cfc1ff42e731c43491996ca9f1b663d",
+      "harness.symbols": "b914a7ee881710040758dc05dcddfe4fbe93a43df268c9f41d2a56d346510938",
+      "main.go": "d268e2403f2357654229266316c1c7850a0dcf596635c2a82380392bb8a202f8",
+      "oracle": "8ac72325d7fc0139f6959bf073c77318947bcc5c740fdfad72418c0268c16fee",
+      "oracle.go": "bf76961acf99c404e8f1eee2623064067f9b2f4ac7c4b94be55d88712a3ec48b",
+      "oracle.imports": "316406fe53bd550aa1378ab5e4b59482a9dee6bd4af96f354a1b08b59946ba47",
+      "oracle.indirect": "f0cb6d947195f6a7b4c3e33fa15cec513ef358d41d5ec8d75e2304788044d67d",
+      "oracle.libs": "b5389e5a67433b753171ade210194f6177121e74e53ee870a4fc1e2b4c396bd3",
+      "oracle.modules": "62cdda4457172ab13e49a318435f1e1bf44d8304d8913fb5e623c83c02832962",
+      "oracle.symbols": "3ecb7188584b86dfec0024883ea03a2792af67af14351670abcd82e078831052",
+      "profile": "b459cb204f144faba75868c0b1395198c95cbff0ffa5e6446d3fda98b2b24edf",
+      "supervisor": "72f1d6c480ea3e0ef8a77bf22492e2fd71276067a061e2810fea71a9b7ddf50f",
+      "supervisor.imports": "0ac99ba23ebc3eca1d8782e4f474a6dc115e1783e70197795e0e95d4d6197935",
+      "supervisor.indirect": "fec044d5e095f80d4274c51e280cdced8dfd9f7c56ee6fff9c5892454ec18982",
+      "supervisor.libs": "7f1a3c8dd1459c00e20af4bc95ed7bf680538bef29ef1c78ba5930e090c71099",
+      "supervisor.symbols": "1a99f6af70dfd2390265afaae60655e9515cd7274667bebca621cf258c2f492f"
+    },
+    "sources_excluding_self_and_plan": {
+      "go.mod": "5f40cde18c2d82fe5d57f3a8822377c12e473f1026f174165dfecd126bea3eeb",
+      "inputs/bridge.h": "96e5898d6ab828df2709695570e4672797b8ca63edf6dde0e51dffee3e1c0879",
+      "inputs/clock.c": "120153ebd573f8dc12d2f8526d277b92ae8e5115c303c8ff960e66a65fc9e583",
+      "inputs/clock.h": "abbebd130bf218d3c6b45132677ea4a9d8d491521b5a7af2af0f88086c4c2c2d",
+      "inputs/fixture.c": "ad21508c30dcf9ae27dcaf5c29709752abbbcc817cf58e1361f95be39fc7a02c",
+      "inputs/harness.c": "6293d3359c82d3dfc7526f8ca01c531b26a86cb11d5aaae8773c873b45ca5fb1",
+      "inputs/protocol.c": "06a59e1be5d161f326f2adea3a4d68c6e39f0cd7beea63188c6f30d9d2afd2fe",
+      "inputs/protocol.h": "2301db6cba5dcdf3ed19f7f60d1dfeba66702bb2b056d04b8c13c69ed55b2ddf",
+      "inputs/supervisor.c": "ff3ccf8ea1f929dd0a2dc8f99c51613a9ee3a4882b4146fa5fe2847cc0d8027f",
+      "scripts/build.sh": "3b7fa5722bb8478c293fe01513335bb3985f0a991b1605f943773bae66f01ebf",
+      "scripts/check.sh": "89c3075a86c577e5645e55f9d62f6b09b38a17845b9baaa8bc2ec04305b49117",
+      "scripts/run.sh": "34c1bcf48a968ee80c0445f89d9c15478be331c5df92c794a84376a365364d30",
+      "source/bridge/bridge.go": "fe9fc1a10bf4d6c1c04e60798612ba2df071561bc183637c57265894f33a8388",
+      "source/store/store.go": "2b9a73be86813df62aa0ab7e089a2ce5553edc5db0fe833aee5d4c41f3db490a",
+      "source/store/store_test.go": "149154704fae069932c094f5c2e1fc8b3c2b1cd5281ebab4d2be8b641daaaf99",
+      "tests/model_test.go": "b3556831dc46ea39ba4bde72eeffb8abf9a75e7548e544c53e9615db1a20597e",
+      "tests/oracle.go": "64fd817f8c530dfed7340f034ec36a45ab33157f2af443ee10a5e660f6c6fe26",
+      "tests/oracle_test.go": "101cac72f3628678274f779ec237b126b6756aef47d1f15ed8f9cfc567cd15e4"
+    }
   }
 }

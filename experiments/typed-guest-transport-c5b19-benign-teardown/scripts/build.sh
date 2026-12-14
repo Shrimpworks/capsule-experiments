@@ -2,7 +2,11 @@
 set -eu
 umask 077
 export ZERO_AR_DATE=1 GOTOOLCHAIN=go1.25.13 GOPROXY=off GOWORK=off GOENV=off GOFLAGS=
-[ "$#" = 0 ]
+mode=combined
+if [ "$#" -ne 0 ]; then
+  [ "$#" -eq 1 ] && [ "$1" = --ordinary ] || exit 64
+  mode=ordinary
+fi
 [ "$(sw_vers -productVersion)" = 26.6.2 ]
 [ "$(sw_vers -buildVersion)" = 25G83 ]
 [ "$(uname -m)" = arm64 ]
@@ -28,13 +32,15 @@ go list -deps -json -tags c519archive ./source/bridge >"$out/bridge-deps"
 # Preserve the exact generated cgo units from the build under review.
 # Force regeneration rather than depending on cache-hit artifacts.
 go build -a -work -ldflags=-buildid= -trimpath -buildvcs=false -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge 2>"$out/work.log" || { cat "$out/work.log" >&2; exit 1; }
-rt=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/lib/darwin
-[ "$(clang -print-resource-dir)/lib/darwin" = "$rt" ]
-lib="$rt/libclang_rt.asan_osx_dynamic.dylib"
-[ ! -L "$lib" ] && [ -f "$lib" ] || exit 1
-echo "fe1e17021123184ac0380808606a7cce00ad657158d2d4f62916970df1e8eaef  $lib" | shasum -a 256 -c - >&2
-shasum -a 256 "$lib" "$rt/libclang_rt.osx.a" >"$out/sanitizer-runtime"
-nm -u "$lib" >"$out/sanitizer-imports"
+if [ "$mode" = combined ]; then
+  rt=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/lib/darwin
+  [ "$(clang -print-resource-dir)/lib/darwin" = "$rt" ]
+  lib="$rt/libclang_rt.asan_osx_dynamic.dylib"
+  [ ! -L "$lib" ] && [ -f "$lib" ] || exit 1
+  echo "fe1e17021123184ac0380808606a7cce00ad657158d2d4f62916970df1e8eaef  $lib" | shasum -a 256 -c - >&2
+  shasum -a 256 "$lib" "$rt/libclang_rt.osx.a" >"$out/sanitizer-runtime"
+  nm -u "$lib" >"$out/sanitizer-imports"
+fi
 compile() { clang -std=c11 -Wall -Wextra -Werror -I"$out" "$@"; }
 native() {
   suffix=$1
@@ -44,15 +50,17 @@ native() {
   compile "$@" -Wl,-S -DC519_SUPERVISOR inputs/harness.c inputs/clock.c inputs/protocol.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/supervisor$suffix"
 }
 native ''
-# Link the same runtime explicitly without clang's sibling search path.
-native .asan -DC519_INSTRUMENTED -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-link-runtime "-Wl,-rpath,$rt" "$lib"
-for image in fixture supervisor harness; do
-  paths=$(otool -l "$out/$image.asan" | awk '/cmd LC_RPATH/{getline;getline;print $2}')
-  [ "$paths" = "$rt" ]
-  nm -g "$out/$image.asan" | grep -E ' T ___asan_default_options$' >/dev/null
-  nm -g "$out/$image.asan" | grep -E ' T ___ubsan_default_options$' >/dev/null
-  otool -L "$out/$image.asan" | grep -F '@rpath/libclang_rt.asan_osx_dynamic.dylib ' >/dev/null
-done
+if [ "$mode" = combined ]; then
+  # Link the same runtime explicitly without clang's sibling search path.
+  native .asan -DC519_INSTRUMENTED -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-link-runtime "-Wl,-rpath,$rt" "$lib"
+  for image in fixture supervisor harness; do
+    paths=$(otool -l "$out/$image.asan" | awk '/cmd LC_RPATH/{getline;getline;print $2}')
+    [ "$paths" = "$rt" ]
+    nm -g "$out/$image.asan" | grep -E ' T ___asan_default_options$' >/dev/null
+    nm -g "$out/$image.asan" | grep -E ' T ___ubsan_default_options$' >/dev/null
+    otool -L "$out/$image.asan" | grep -F '@rpath/libclang_rt.asan_osx_dynamic.dylib ' >/dev/null
+  done
+fi
 sed 's/^package oracle$/package main/' tests/oracle.go >"$out/oracle.go"
 cat >"$out/main.go" <<'GO'
 package main
@@ -219,12 +227,12 @@ func main(){
  os.Exit(1)
 }
 GO
-python3 -I - "$out" <<'PY'
+python3 -I - "$out" "$mode" <<'PY'
 from pathlib import Path
 import sys,hashlib
 out=Path(sys.argv[1])
 base=(out/'fixed.go').read_text()
-for suffix in ('','.asan'):
+for suffix in (('',) if sys.argv[2]=='ordinary' else ('','.asan')):
  with (out/('fixed'+suffix+'.go')).open('w') as f:
   f.write(base)
   for name in ['fixture','supervisor']:
@@ -234,7 +242,9 @@ PY
 set -- "$out/oracle.go" "$out/fixed.go" "$out/main.go"
 CGO_ENABLED=0 go list -deps -json "$@" >"$out/oracle-deps"
 CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle" "$@"
-CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle.asan" "$out/oracle.go" "$out/fixed.asan.go" "$out/main.go"
+if [ "$mode" = combined ]; then
+  CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle.asan" "$out/oracle.go" "$out/fixed.asan.go" "$out/main.go"
+fi
 python3 -I - "$out" <<'PY'
 import hashlib,pathlib,sys,json
 out=pathlib.Path(sys.argv[1])
@@ -267,7 +277,9 @@ if paths!=sorted(map(pathlib.Path,expected.split())) or any(q.is_symlink() for p
 PY
 (
  cd "$out"
- for file in fixture harness supervisor oracle *.asan; do
+ set -- fixture harness supervisor oracle
+ if [ "$mode" = combined ]; then set -- "$@" fixture.asan harness.asan supervisor.asan oracle.asan; fi
+ for file do
    chmod 500 "$file"
    otool -L "$file" >"$file.libs"
    nm -m "$file" >"$file.symbols"
@@ -276,7 +288,7 @@ PY
    otool -Iv "$file" >"$file.indirect"
  done
  go version -m oracle >oracle.modules
- go version -m oracle.asan >oracle.asan.modules
+ if [ "$mode" = combined ]; then go version -m oracle.asan >oracle.asan.modules; fi
  shasum -a 256 * >SHA256SUMS
  shasum -a 256 -c SHA256SUMS >/dev/null
 )

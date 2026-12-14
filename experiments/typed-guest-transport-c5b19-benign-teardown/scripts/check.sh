@@ -3,14 +3,28 @@ set -eu
 export GOTOOLCHAIN=go1.25.13 GOPROXY=off
 export GOWORK=off GOENV=off GOFLAGS=
 umask 077
-build=$(scripts/build.sh)
-python3 -I - "$build" <<'PY'
+mode=combined
+if [ "$#" -ne 0 ]; then
+  [ "$#" -eq 1 ] && [ "$1" = --ordinary ] || exit 64
+  mode=ordinary
+fi
+build=$(scripts/build.sh "$@")
+python3 -I - "$build" "$mode" <<'PY'
 from pathlib import Path
 import json,hashlib,sys
 b=Path(sys.argv[1])
-d=json.loads(Path('inputs/ORIGINS.json').read_text())['gate4']
-for root,key in [(b,'sha256'),(Path.cwd(),'sources_excluding_self_and_plan')]:
- for name,h in d[key].items():
+d=json.loads(Path('inputs/ORIGINS.json').read_text())
+ordinary=sys.argv[2]=='ordinary'
+pins=d['gate4b' if ordinary else 'gate4']['sha256']
+expected=set(pins) | {'SOURCES','bridge-deps','oracle-deps','generated.raw','work.log','SHA256SUMS'}
+def matches(names):
+ return names==expected
+if not matches({p.name for p in b.iterdir() if p.is_file() and not p.is_symlink()}) or any(p.is_symlink() or not p.is_file() for p in b.iterdir()):
+ raise SystemExit('unexpected build inventory')
+if matches(expected-{'oracle'}) or matches(expected|{'.extra'}) or (ordinary and matches(expected|{'fixture.asan'})):
+ raise SystemExit('inventory negative control failed')
+for root,inventory in [(b,pins),(Path.cwd(),d['gate4b']['sources_excluding_self_and_plan'])]:
+ for name,h in inventory.items():
   if hashlib.sha256((root/name).read_bytes()).hexdigest()!=h: raise SystemExit('inventory mismatch '+name)
 
 PY
@@ -62,7 +76,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$out/replay" "$out/main.go"
 # arrival in a private simulation to match the harness delivery schedule.
 sed 's/if (scenario("startTie")) sim.cancel_at=sim.now;/if (scenario("cancel")) sim.cancel_at=12000001;/' inputs/supervisor.c >"$out/delayed.c"
 clang -std=c11 -Wall -Wextra -Werror -DC519_SIM -DC519_AUDIT_TEST -Iinputs "$out/delayed.c" inputs/clock.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/delayed"
-python3 -I - "$out" "$build" <<'PY'
+python3 -I - "$out" "$build" "$mode" <<'PY'
 import re
 import subprocess,sys,pathlib
 out=pathlib.Path(sys.argv[1])
@@ -173,7 +187,7 @@ for path in sorted((out/'traces').iterdir()):
 os.close(anchor)
 os.close(wrong)
 assert positive==2 and classified==46,(positive,classified)
-for suffix in ('','.asan'):
+for suffix in (('',) if sys.argv[3]=='ordinary' else ('','.asan')):
  expected=(pathlib.Path(sys.argv[2])/('fixed'+suffix+'.go')).read_text()
  import hashlib
  for name in ['fixture','supervisor']:

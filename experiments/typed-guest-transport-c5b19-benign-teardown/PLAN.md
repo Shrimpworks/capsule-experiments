@@ -2406,3 +2406,21 @@ These changes have local evidence only. The three-round cap has been
 reached. Gate 4 acceptance and first-run permission remain BLOCKED.
 The ordinary and instrumented native paths remain disabled. Neither a
 build nor a review is permission to create any live fixture.
+
+## Gate 4B ordinary build, December 14, 2026
+
+The [reviewed amendment](https://github.com/Shrimpworks/capsule-corp/blob/2f19114b9388df2c226b8417eb80b5b2998cadd7/docs/C5B19_GATE2_IMPLEMENTATION_PACKET.md#gate-4a-amendment--separate-configuration-decisions)
+separates configuration reviews. From this directory use `scripts/check.sh --ordinary`
+for the offline suite or `scripts/build.sh --ordinary` for compilation alone.
+Neither path requires the diagnostic runtime. The original no-argument
+commands still produce combined offline evidence only. Other arguments
+are refused. Only the check command compares the build to retained pins.
+
+The gate4b inventory retains 30 ordinary hashes from gate4 and pins the
+current 18 shared source files. Git binds this plan and ORIGINS.json.
+The check also requires an exact build directory including the five local
+records and SHA256SUMS. Preserve generated units with their raw inventory.
+These checks cover the build snapshot only. Continuous ownership, actual
+runtime behavior and deployment remain separate admission requirements.
+Both configurations remain **BLOCKED** for execution. No change to the
+experiment binaries, process authority or release switches is intended.
