@@ -1,0 +1,72 @@
+unresolved /usr/lib/libobjc-env.dylib
+unresolved /System/Library/PrivateFrameworks/MLCompilerRuntime.framework/Versions/A/Libraries/libmlc_rt.dylib
+unresolved /System/Library/PrivateFrameworks/IntelligencePlatformLibrary_AppleInternal.framework/Versions/A/IntelligencePlatformLibrary_AppleInternal
+unresolved /System/Library/PrivateFrameworks/RemoteProcessingBlock.framework/Versions/A/RemoteProcessingBlock
+static inventory 6681c61984b96a0736b3e52e1647f932a86a811fc8d58d60e88051f778756e25
+harness strong only 164 unresolved 0 images listing initializers 8
+path to Foundation harness /usr/lib/libSystem.B.dylib /usr/lib/system/libxpc.dylib /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
+/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libBNNS.dylib initializers 0 _sigaction
+/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libSparse.dylib initializers 0 _signal
+/System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork initializers 0 _setrlimit
+/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation initializers 1 _setrlimit _signal
+/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation initializers 0 _setrlimit _signal _waitpid
+/System/Library/Frameworks/Network.framework/Versions/A/Network initializers 365 _setrlimit
+/System/Library/Frameworks/SecurityFoundation.framework/Versions/A/SecurityFoundation initializers 0 _waitpid
+/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration initializers 0 _sigaction _wait4
+/System/Library/PrivateFrameworks/AppleFSCompression.framework/Versions/A/AppleFSCompression initializers 0 _setrlimit
+/System/Library/PrivateFrameworks/AppleKeyStore.framework/Versions/A/AppleKeyStore initializers 0 _waitpid
+/System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/DiskImages initializers 0 _setrlimit _waitpid
+/System/Library/PrivateFrameworks/MediaKit.framework/Versions/A/MediaKit initializers 0 _wait4
+/usr/lib/libSystem.B.dylib initializers 1
+/usr/lib/libarchive.2.dylib initializers 0 _waitpid
+/usr/lib/libc++.1.dylib initializers 2
+/usr/lib/libc++abi.dylib initializers 1
+/usr/lib/libcurl.4.dylib initializers 0 _sigaction
+/usr/lib/libpam.2.dylib initializers 0 _sigaction
+/usr/lib/libutil.dylib initializers 0 _waitpid
+/usr/lib/swift/libswiftCore.dylib initializers 6 _sigaction _signal _waitpid
+/usr/lib/swift/libswift_Concurrency.dylib initializers 3
+/usr/lib/system/libsystem_c.dylib initializers 0 ___wait4 _setrlimit _wait4
+/usr/lib/system/libsystem_platform.dylib initializers 0 ___sigaction
+/usr/lib/system/libsystem_trace.dylib initializers 1
+/usr/lib/system/libxpc.dylib initializers 0 _signal
+harness initializers 0 _sigaction _waitpid
+harness including weak 604 unresolved 4 images listing initializers 20
+unresolved target /System/Library/PrivateFrameworks/IntelligencePlatformLibrary_AppleInternal.framework/Versions/A/IntelligencePlatformLibrary_AppleInternal
+unresolved target /System/Library/PrivateFrameworks/MLCompilerRuntime.framework/Versions/A/Libraries/libmlc_rt.dylib
+unresolved target /System/Library/PrivateFrameworks/RemoteProcessingBlock.framework/Versions/A/RemoteProcessingBlock
+unresolved target /usr/lib/libobjc-env.dylib
+supervisor strong only 164 unresolved 0 images listing initializers 9
+path to Foundation supervisor /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
+/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libBNNS.dylib initializers 0 _sigaction
+/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vecLib.framework/Versions/A/libSparse.dylib initializers 0 _signal
+/System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork initializers 0 _setrlimit
+/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation initializers 1 _setrlimit _signal
+/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation initializers 0 _setrlimit _signal _waitpid
+/System/Library/Frameworks/Network.framework/Versions/A/Network initializers 365 _setrlimit
+/System/Library/Frameworks/SecurityFoundation.framework/Versions/A/SecurityFoundation initializers 0 _waitpid
+/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration initializers 0 _sigaction _wait4
+/System/Library/PrivateFrameworks/AppleFSCompression.framework/Versions/A/AppleFSCompression initializers 0 _setrlimit
+/System/Library/PrivateFrameworks/AppleKeyStore.framework/Versions/A/AppleKeyStore initializers 0 _waitpid
+/System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/DiskImages initializers 0 _setrlimit _waitpid
+/System/Library/PrivateFrameworks/MediaKit.framework/Versions/A/MediaKit initializers 0 _wait4
+/usr/lib/libSystem.B.dylib initializers 1
+/usr/lib/libarchive.2.dylib initializers 0 _waitpid
+/usr/lib/libc++.1.dylib initializers 2
+/usr/lib/libc++abi.dylib initializers 1
+/usr/lib/libcurl.4.dylib initializers 0 _sigaction
+/usr/lib/libpam.2.dylib initializers 0 _sigaction
+/usr/lib/libutil.dylib initializers 0 _waitpid
+/usr/lib/swift/libswiftCore.dylib initializers 6 _sigaction _signal _waitpid
+/usr/lib/swift/libswift_Concurrency.dylib initializers 3
+/usr/lib/system/libsystem_c.dylib initializers 0 ___wait4 _setrlimit _wait4
+/usr/lib/system/libsystem_platform.dylib initializers 0 ___sigaction
+/usr/lib/system/libsystem_trace.dylib initializers 1
+/usr/lib/system/libxpc.dylib initializers 0 _signal
+supervisor initializers 1 _setrlimit _sigaction _waitpid
+supervisor including weak 604 unresolved 4 images listing initializers 21
+unresolved target /System/Library/PrivateFrameworks/IntelligencePlatformLibrary_AppleInternal.framework/Versions/A/IntelligencePlatformLibrary_AppleInternal
+unresolved target /System/Library/PrivateFrameworks/MLCompilerRuntime.framework/Versions/A/Libraries/libmlc_rt.dylib
+unresolved target /System/Library/PrivateFrameworks/RemoteProcessingBlock.framework/Versions/A/RemoteProcessingBlock
+unresolved target /usr/lib/libobjc-env.dylib
+BLOCKED: imports and initializer counts cannot establish lifetime behavior.
