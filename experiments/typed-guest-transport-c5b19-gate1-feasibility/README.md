@@ -100,3 +100,30 @@ It compiles only a fake-close C driver and an isolated Go directory test.
 **PASSED** for these design checks. **BLOCKED** for implementation
 admission and live use. The original handoff remains deliberately
 reproducible at the pinned revision.
+
+## Gate 1 review round two inputs
+
+Run `python3 -I custody_study.py` on the same profile. This design worksheet
+uses in-memory symbols. It never signs, grants access, installs software,
+creates a service, resolves a bookmark or starts an experiment.
+
+For one authorized tuple and serial, two concurrent requests are serialized
+at an ideal external checkpoint. Sixteen schedules vary winner, interruption
+after consumption, loss and delivery order. The model rejects duplicate
+delivery, substitution, local uncertainty and replay into a fresh process
+after local disk rollback. Equality with the issued tuple stands for ideal
+authentication, not a live lookup. Fresh instance labels stand for
+independent authenticated challenges. Cloning volatile state permits
+response replay and restoring the external ledger permits reissuance.
+Both counterexamples were reproduced. Neither case is covered by a local
+spent file. The model assumes an honest independent single writer.
+
+A separate rights table checks 32 combinations of shared static rights,
+active scope at spawn, leaked bookmark, retained writer and writable
+verifier transfer. Only the all-clear case excludes every listed capability.
+The table states the required boundary. It supplies no platform evidence.
+The [prior handoff cases](corrected_handoff.py) remain predicate tests of
+the previous layout. Requalify all descriptor and file sets for a successor.
+
+**PASSED** for these abstract checks only. Implementation, proof of
+platform behavior, grant issuance and live attempts remain **BLOCKED**.
