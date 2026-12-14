@@ -2101,3 +2101,28 @@ python3 "$out/sim3.py" "$out/simulation" "$C519_TRACES"
 go test -count=1 -overlay "$out/d3.json" -run '^TestD3Replay$' ./tests
 python3 "$out/mut3.py" "$out"
 ```
+
+### D3 review round 1
+
+Independent GPT-6.3 Astra High review returned `BLOCKED` at
+2f142b83aff03f9e8d32744d1b0345e9cedccd7f. All four findings accepted.
+
+- P1 identity. A failed binding could still lead to simulated signalling.
+  Failed, zero or substituted identity now prevents start and signal. A
+  substitution before stop prevents signal. The worker has no such authority.
+- P1 shutdown. Pre-poll time alone let a late EOF through. Poll uses the
+  remaining interval and control resamples after service. The first test
+  added the simulated poll increment twice. The corrected pair uses the
+  original boundary, exactly two seconds and one tick beyond.
+- P2 capacity. The 6,999-wait case had only 28 other slots. Two more runs
+  put pressure on the actual control writer inside cleanup. D1 checks
+  14,510 slots, including 512 non-wait events, and refuses the extra slot.
+  Both intentionally padded histories fail lifecycle validation. The C writer
+  refuses the overflowing event without changing its recorded prefix.
+- P2 receipt. A ready reply was read before stop and logged after absence.
+  Leave it unread when stop wins. Record kind 7 and the sidecar at receipt,
+  separately from kind 8. Simulated read and receipt ticks must match.
+
+The failed identity and late EOF assertions reproduced before correction.
+All 101 histories met their expected verdicts after correction. The fourteen
+compiled mutation cases were repeated against the revised implementation.

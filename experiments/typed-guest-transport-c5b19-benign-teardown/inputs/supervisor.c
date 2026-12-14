@@ -55,7 +55,9 @@ typedef struct {
     Frozen cfg;
     Reader incoming, cancellation;
     uint8_t identity[32];
-    uint64_t endpoint, start, action, force, wall;
+    uint64_t endpoint, start, action, force, wall, creation, sequence, drain_start;
+    pid_t created_pid;
+    bool bound;
     pid_t child;
     bool custody, started, signalled, stopped, absent, late, broken;
     unsigned interruptions;
@@ -75,7 +77,7 @@ static Storage storage;
 // virtual clock and can offer a reply only at its delivery tick.
 static struct {
     const char *name;
-    uint64_t now, worker, due, cancel_at;
+    uint64_t now, worker, due, cancel_at, read_tick;
     unsigned polls,signals,spawns,starts,waits,flushes;
     Request queued;
     Reply ready;
@@ -278,6 +280,7 @@ static bool receive(Loop *c,int *fd,Reader *r,size_t size,short flags,bool shutd
         if (scenario("repeated")) n++;
     } else if (sim.available) {
         memcpy(bytes,sim.ready.bytes+r->used,left);
+        sim.read_tick=sim.now;
         sim.available=false;
         if (scenario("excess") && c->child) n++;
         if (scenario("badreply") && c->child) bytes[8]^=1;
@@ -350,6 +353,8 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         if (sim.available && sim.now>=sim.due) fds[1].revents=POLLIN;
         else if (sim.closed && !sim.hung && !sim.available && !scenario("shutdownHung"))
             fds[1].revents=POLLHUP;
+        if ((fds[1].revents&POLLHUP) && scenario("lateEOF")) sim.now=c->drain_start+48000001;
+        if ((fds[1].revents&POLLHUP) && scenario("exactEOF")) sim.now=c->drain_start+48000000;
     }
     if (c->custody && scenario("replyEOF") && c->reply>=0) {
         sim.available=false;
@@ -359,9 +364,11 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
 #else
     // poll has millisecond resolution. Do not round a sub-ms remaining
     // setup or wall interval up to a full tick.
-    if (timeout && !shutdown) {
+    if (timeout) {
         uint64_t end=c->wall, now=tick(&c->tr);
-        if (!c->started && !deadline(&c->tr.clock,c->endpoint,1000,&end)) return false;
+        if (shutdown) {
+            if (!deadline(&c->tr.clock,c->drain_start,2000,&end)) return false;
+        } else if (!c->started && !deadline(&c->tr.clock,c->endpoint,1000,&end)) return false;
         if (now>=end || elapsed(&c->tr.clock,now,end,1)<0) timeout=0;
     }
     int n=poll(fds,2,timeout);
@@ -372,10 +379,28 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
     }
 #endif
     bool a=receive(c,&c->cancel,&c->cancellation,57,fds[0].revents,shutdown);
-    bool b=receive(c,&c->reply,&c->incoming,98,fds[1].revents,shutdown);
+    if (!a || (c->cancellation.used && c->cancellation.used<57)) return false;
+    // Keep the reply unread while stop has precedence. A later read is
+    // recorded immediately, independently of the settlement decision.
+    bool stop_ready=!shutdown && (c->cancellation.used==57 ||
+                   elapsed(&c->tr.clock,c->started?c->start:c->endpoint,
+                           tick(&c->tr),1000)>=0);
+#ifdef C519_SIM
+    if (scenario("reverse")) stop_ready=false;
+#endif
+    if (stop_ready) return !c->tr.failed;
+    if (!receive(c,&c->reply,&c->incoming,98,fds[1].revents,shutdown)) return false;
     if (c->incoming.used && !c->state.active) return false;
-    if (c->cancellation.used && c->cancellation.used<57) return false;
-    return a && b && !c->tr.failed;
+    if (c->incoming.used==98 && fds[1].revents) {
+        if (c->tr.nrep>=3) return false;
+        Reply *received=&c->tr.replies[c->tr.nrep++];
+        memcpy(received,c->incoming.bytes,98);
+        transaction(&c->tr,7,&c->state.pending,received);
+#ifdef C519_SIM
+        assert(c->tr.clock.watermark==sim.read_tick);
+#endif
+    }
+    return !c->tr.failed;
 }
 static bool submit(Loop *c,uint8_t kind) {
     Trace *t=&c->tr;
@@ -411,11 +436,9 @@ static bool submit(Loop *c,uint8_t kind) {
 }
 static int settle(Loop *c) {
     Trace *t=&c->tr;
-    if (!c->state.active || c->incoming.used!=98 || t->nrep>=3) return 0;
-    Reply *a=&t->replies[t->nrep++];
-    memcpy(a,c->incoming.bytes,98);
+    if (!c->state.active || c->incoming.used!=98 || !t->nrep) return 0;
+    Reply *a=&t->replies[t->nrep-1];
     c->incoming=(Reader){0};
-    transaction(t,7,&c->state.pending,a);
     bool ok=c519_settle(&c->state,a->bytes,98);
     transaction(t,8,&c->state.pending,a)[181]=ok?1:2;
     if (!ok || a->bytes[65]!=1) c->broken=true;
@@ -477,6 +500,16 @@ static bool configure_spawn(Loop *c) {
     return !posix_spawn_file_actions_adddup2(&actions,c->gate_read,3);
 }
 #endif
+// A successful spawn or a positive PID alone cannot establish this binding.
+static bool same_child(const Loop *c) {
+    uint8_t expected[32];
+    static const uint8_t empty[32]={0};
+    return c->bound && c->custody && c->child>0 && c->child==c->created_pid &&
+           memcmp(c->identity,empty,32) &&
+           c519_identity(expected,c->cfg.bindings.bytes+80,c->created_pid,
+                          c->sequence,c->creation,c->cfg.fixture) &&
+           !memcmp(c->identity,expected,32);
+}
 static bool create_child(Loop *c) {
     Trace *t=&c->tr;
     if (!pump(c,0,false)) { c->broken=true; return false; }
@@ -509,8 +542,19 @@ static bool create_child(Loop *c) {
     retire(&c->gate_read);
     be(p+160,c->child,4);
     result(p,c->child,0);
-    if (!c519_identity(c->identity,c->cfg.bindings.bytes+80,c->child,t->count,at,c->cfg.fixture))
-        c->broken=true;
+#ifdef C519_SIM
+    if (scenario("badIdentity")) memset(c->cfg.fixture,0,32);
+#endif
+    c->created_pid=c->child;
+    c->creation=at;
+    c->sequence=t->count;
+    c->bound=!t->failed && c519_identity(c->identity,c->cfg.bindings.bytes+80,
+             c->child,c->sequence,at,c->cfg.fixture);
+#ifdef C519_SIM
+    if (scenario("zeroIdentity")) memset(c->identity,0,32);
+    if (scenario("swapIdentity")) c->identity[0]^=1;
+#endif
+    if (!same_child(c)) { c->broken=true; return false; }
     event(c,11,tick(t));
     c->late=elapsed(&t->clock,c->endpoint,at,1000)>=0;
     return true;
@@ -566,7 +610,7 @@ static void control_phase(Loop *c) {
         be(event(c,2,check)+24,c->endpoint,8);
         uint64_t start=tick(t);
         int setup=elapsed(&t->clock,c->endpoint,start,1000);
-        if (c->broken || t->failed || !c->state.confirmed || c->state.active ||
+        if (!same_child(c) || c->broken || t->failed || !c->state.confirmed || c->state.active ||
             setup>=0 || !deadline(&t->clock,start,1000,&c->wall)) {
             c->late=setup>0;
             fatal_stop(c);
@@ -576,7 +620,7 @@ static void control_phase(Loop *c) {
         event(c,13,start);
         if (c->cfg.site==6 && !pause_ms(c->cfg.delay)) c->broken=true;
         event(c,14,tick(t));
-        if (t->failed || c->broken) { fatal_stop(c); return; }
+        if (t->failed || c->broken || !same_child(c)) { c->broken=true; fatal_stop(c); return; }
 #ifdef C519_SIM
         sim.starts++;
         int n=scenario("badstart")?0:1;
@@ -611,7 +655,7 @@ static int probe(Loop *c,uint64_t *at) {
     else if (scenario("natural")) n=c->child;
     else if (scenario("alarm")) { n=c->child; status=SIGALRM; }
     else if (scenario("waiterr")) { n=-1; err=EIO; }
-    else if (sim.signals && (!scenario("capacity") || sim.waits==PAIRS)) {
+    else if (sim.signals && ((!scenario("capacity") && !scenario("budget") && !scenario("budgetOver")) || sim.waits==PAIRS)) {
         n=c->child;
         status=scenario("esrch")?0:SIGKILL;
     }
@@ -632,6 +676,15 @@ static int probe(Loop *c,uint64_t *at) {
                          (!WIFEXITED(status) || WEXITSTATUS(status)!=0)) c->broken=true;
     c->custody=false;
     c->absent=true;
+#ifdef C519_SIM
+    // Test-only pressure on the same loop and writer. The extra setup
+    // observations deliberately violate lifecycle grammar. Five normal
+    // events remain: absence, terminal request/result and receipt/decision.
+    if (scenario("budget") || scenario("budgetOver")) {
+        while (c->tr.other<OTHER-5)
+            be(event(c,2,*at)+24,c->endpoint,8);
+    }
+#endif
     event(c,25,*at);
     if (elapsed(&c->tr.clock,c->action,*at,1200)>0 ||
         (c->force && elapsed(&c->tr.clock,c->force,*at,1000)>0)) c->late=true;
@@ -647,7 +700,10 @@ static void cleanup(Loop *c) {
     if (scenario("actionExact")) sim.now+=1199*24000;
 #endif
     uint64_t previous;
-    if (probe(c,&previous)!=0 || c->signalled || c->child<=0) return;
+#ifdef C519_SIM
+    if (scenario("swapBeforeStop")) c->identity[0]^=1;
+#endif
+    if (!same_child(c) || probe(c,&previous)!=0 || c->signalled || !same_child(c)) return;
     c->signalled=true;
     c->force=tick(t);
     event(c,20,c->force);
@@ -681,6 +737,7 @@ static void cleanup(Loop *c) {
     c->broken=true;
 }
 static bool drain(Loop *c,uint64_t boundary) {
+    c->drain_start=boundary;
     while (c->state.active) {
         if (elapsed(&c->tr.clock,boundary,tick(&c->tr),2000)>=0) return false;
         if (c->incoming.used==98) return settle(c)!=0;
@@ -707,8 +764,12 @@ static bool execute(Loop *c) {
     if (ok) ok=drain(c,shutdown);
     while (ok && c->reply>=0) {
         if (elapsed(&c->tr.clock,shutdown,tick(&c->tr),2000)>=0 ||
-            !pump(c,1,true)) ok=false;
+            !pump(c,1,true) ||
+            elapsed(&c->tr.clock,shutdown,tick(&c->tr),2000)>0) ok=false;
     }
+#ifdef C519_SIM
+    if (scenario("budgetOver")) event(c,28,tick(&c->tr));
+#endif
     if (!ok && !c->state.active) event(c,28,tick(&c->tr));
     return flush_trace(&c->tr) && ok && !c->broken && !c->late &&
            c->absent && c->state.last==3 && c->tr.replies[c->tr.nrep-1].bytes[65]==1;
@@ -861,6 +922,10 @@ int main(int argc,char **argv) {
     if (scenario("normal")) assert(ok && sim.starts && sim.signals && sim.flushes==2);
     if (scenario("pending") || scenario("refusal") || scenario("late") ||
         scenario("expiry")) assert(!ok && !sim.spawns);
+    if (scenario("swapBeforeStop")) assert(!ok && !sim.signals && !ctl.absent);
+    if (scenario("badIdentity") || scenario("zeroIdentity") || scenario("swapIdentity")) assert(!ok && !sim.starts && !sim.signals && !ctl.absent);
+    if (scenario("lateEOF")) assert(!ok);
+    if (scenario("exactEOF")) assert(ok);
     if (scenario("shutdownHung")) assert(!ok && sim.closed && sim.polls<=2010);
     if (scenario("identityFail") || scenario("terminalFail")) assert(!ok);
     if (scenario("prepPartial") || scenario("prepError") || scenario("cancelPrepLate") ||
@@ -876,6 +941,11 @@ int main(int argc,char **argv) {
     if (scenario("cancelFinal")) assert(ok && !sim.starts);
     if (scenario("storm")) assert(!ok && ctl.interruptions==513);
     if (scenario("stuck")) assert(!ok && ctl.absent && sim.hung);
+    if (scenario("budget") || scenario("budgetOver")) {
+        assert(sim.waits==PAIRS && ctl.tr.count==14510);
+        assert(ctl.tr.failed==scenario("budgetOver"));
+        assert(ctl.tr.other==OTHER+scenario("budgetOver"));
+    }
     if (scenario("capacity")) assert(!ok && sim.waits==PAIRS);
     if (scenario("tie") || scenario("stuck")) assert(!sim.starts && sim.signals==1);
     if (scenario("mixed")) control_slots[0].v[35]^=1;
