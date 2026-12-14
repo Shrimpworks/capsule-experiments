@@ -2172,3 +2172,47 @@ The implementation task verified the correction against 125 histories
 and the 14 compiled mutations. The correction changes timing behavior and
 has no fresh independent verdict. The user-defined three rounds are
 exhausted. Keep D3 acceptance and D4 blocked pending owner disposition.
+
+## D3 acceptance and D4 offline handoff, December 14
+
+D3 PASSED at 8d4fa7e8ee3958d348acf7440cf1f4bca7d8bc0d. A fresh scoped
+Astra High verification checked full-width fatalTick, prepTick and preSpawnTick
+observations, the setup deadline pair, 125 histories and 14 mutations after the
+three overnight reviews. This supersedes the pending D3 decision above.
+
+D4 IN_PROGRESS — TRENDING_GOOD. From this directory run scripts/check.sh twice
+in separate clean source copies on the frozen host. Only test builds with
+simulated effects and the synthetic oracle execute. Keep the two private output
+pairs reported by the script. Compare SHA256SUMS, profile, generated sources,
+archive, headers, images, imported symbols, libraries and raw trace hashes.
+Investigate all differences before review, including path-dependent dependency
+metadata. Never copy a result between directories. Live reproduction in two
+fresh disposable roots remains BLOCKED for Gate 5.
+
+- scripts/build.sh packages tests/oracle.go with only its package declaration
+  changed and a bounded reader. The separate synthetic build substitutes D3
+  digest constants. The oracle owns no waiter or lifecycle action. It reads
+  distinct sparse lane snapshots and the post-reap record. No shell watchdog.
+- inputs/harness.c supplies both native entry points. The harness owns the
+  Supervisor and its cancellation writer. Only Supervisor owns the fixture.
+  Default SIGCHLD and no SA_NOCLDWAIT are mandatory. Control uses Mach
+  continuous ticks and one worker, with owner lock confined to store effects.
+  The reserved harness event uses the payload-free kind 29 subset. Preserve
+  every attempt for manual cleanup after checking status, record and worker
+  shutdown. Never infer fixture absence from containment.
+- inputs/fixture.c checks the pre-read alarm and FD premises alongside D3's
+  explicit spawn actions. Gate 4 must inspect actual linked runtime behavior,
+  including Go signal initialization, all wait paths, auto-reap and synthesized
+  environment, and establish exclusive access to an immutable private root.
+  A same-user concurrent writer invalidates pathname identity.
+- scripts/run.sh and both native entries refuse all deployments. The zero pin
+  is deliberately unusable. No owner decision, run token or activation path
+  ships. The independent decision must bind the reviewed inventory outside
+  the images (embedding their own hashes would be circular). Re-review any
+  changed bytes before permission. Keep child creation BLOCKED.
+- One case per fresh directory after authorization. normal, cancel, 2/3 at
+  A–D and 0 at E/F each at 0, 800, 1200 and 1600 ms. Stop on any uncertainty.
+  Keep preparation faults, indefinite blockage, competing waiters, natural
+  exits, lost responses, frame errors and late scheduling in the synthetic
+  D3 matrix. Retain the 14 restoration rejections and snapshot negatives.
+  Native and sanitizer images are compile-only. No timing or admission claim.

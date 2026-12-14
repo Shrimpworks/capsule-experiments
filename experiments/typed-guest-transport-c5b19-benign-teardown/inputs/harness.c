@@ -1,0 +1,220 @@
+// Offline candidate. An empty reviewed deployment pin closes BOTH entry points.
+#include "clock.h"
+#include "protocol.h"
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <CommonCrypto/CommonDigest.h>
+
+typedef struct { unsigned kind,site,ms; bool cancel; } Case;
+static bool select_case(const char *id, Case *out) {
+    *out=(Case){0};
+    if (!strcmp(id,"normal")) return true;
+    if (!strcmp(id,"cancel")) return out->cancel=true;
+    const unsigned delays[]={0,800,1200,1600};
+    for (unsigned s=1;s<=6;s++) for (unsigned i=0;i<4;i++) {
+        for (unsigned k=s<=4?2:0;k<=(s<=4?3:0);k++) {
+            char name[24];
+            snprintf(name,sizeof name,"%u-%c-%u",k,'A'+s-1,delays[i]);
+            if (!strcmp(name,id)) {
+                *out=(Case){k,s,delays[i],false};
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+#ifndef C519_SUPERVISOR
+typedef struct { pid_t created; bool attempted; } Custody;
+static bool watchdog(Custody *c,pid_t observed,int elapsed7,pid_t waited,bool exclusive) {
+    if (c->attempted || observed<=0 || c->created!=observed || elapsed7!=1 ||
+        waited!=0 || !exclusive) return false;
+    c->attempted=true;
+    return true;
+}
+#endif
+
+static bool approved(bool pinned,bool exact,bool clean) { return pinned && exact && clean; }
+#ifdef C519_TEST
+int main(void) {
+    Case c;
+    assert(select_case("normal",&c) && !c.cancel);
+    assert(select_case("cancel",&c) && c.cancel);
+    assert(select_case("3-D-1600",&c) && c.ms==1600 && c.kind==3 && c.site==4);
+    assert(!select_case("2-E-0",&c) && !select_case("normal/",&c));
+    for (int i=0;i<8;i++) assert(approved(i&1,i&2,i&4)==(i==7));
+    for (int p=-1;p<=3;p++) for (int w=-1;w<=3;w++)
+        for (int t=-1;t<=2;t++) for (int x=0;x<2;x++) {
+            Custody child={2,false};
+            assert(watchdog(&child,p,t,w,x)==(p==2 && t==1 && !w && x));
+            if (child.attempted) assert(!watchdog(&child,2,1,0,true));
+        }
+}
+#else
+#include "bindings.h"
+#ifdef C519_SUPERVISOR
+#include "supervisor.c"
+#endif
+
+static bool private_dir(int fd,struct stat *s) {
+    return fd>=3 && !fstat(fd,s) && S_ISDIR(s->st_mode) &&
+           s->st_uid==geteuid() && (s->st_mode&07777)==0700;
+}
+static bool same(const struct stat *a,const struct stat *b) {
+    return a->st_dev==b->st_dev && a->st_ino==b->st_ino;
+}
+static bool image(const char *name,uint8_t digest[32],struct stat *s) {
+    int fd=open(name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<3 || fstat(fd,s) || !S_ISREG(s->st_mode) || s->st_nlink!=1 ||
+        s->st_uid!=geteuid() || (s->st_mode&07777)!=0500 ||
+        s->st_size<=0 || s->st_size>67108864) return false;
+    uint8_t *bytes=malloc(s->st_size);
+    struct stat after;
+    bool ok=bytes && read(fd,bytes,s->st_size)==s->st_size &&
+            CC_SHA256(bytes,(CC_LONG)s->st_size,digest) &&
+            !lstat(name,&after) && same(s,&after) && after.st_size==s->st_size;
+    free(bytes);
+    return !close(fd) && ok;
+}
+typedef struct {
+    char path[1024];
+    struct stat root,files[4];
+    uint8_t digest[4][32];
+} Inventory;
+static bool attest(Inventory *inv,const char *id,char **env) {
+    const char *names[]={"fixture","supervisor","harness","oracle"};
+    int root=open(".",O_DIRECTORY|O_CLOEXEC);
+    if (!private_dir(root,&inv->root) || close(root) || !getcwd(inv->path,sizeof inv->path) ||
+        strchr(inv->path,'\n')) return false;
+    char packet[2048];
+    int n=snprintf(packet,sizeof packet,"C519/v1\n%s\n%s\n%llu %llu\n",id,inv->path,
+        (unsigned long long)inv->root.st_dev,(unsigned long long)inv->root.st_ino);
+    for (int i=0;i<4;i++) {
+        if (n<0 || n>1700 || !image(names[i],inv->digest[i],&inv->files[i])) return false;
+        int m=snprintf(packet+n,sizeof packet-n,"%llu %llu\n",
+            (unsigned long long)inv->files[i].st_dev,(unsigned long long)inv->files[i].st_ino);
+        if (m<0 || m>=100) return false;
+        n+=m;
+        memcpy(packet+n,inv->digest[i],32);
+        n+=32;
+    }
+    // No owner authorization exists for this revision. Gate 4 must supply
+    // an independently authenticated deployment decision outside the images.
+    static const uint8_t owner_pin[32]={0};
+    uint8_t digest[32],zero[32]={0};
+    return CC_SHA256(packet,n,digest) && approved(memcmp(owner_pin,zero,32)!=0,
+            !memcmp(owner_pin,digest,32),!*env);
+}
+#ifdef C519_SUPERVISOR
+int main(int argc,char **argv,char **env) {
+    Case test;
+    Inventory inv;
+    struct stat a,b;
+    if (argc!=2 || !select_case(argv[1],&test) || !attest(&inv,argv[1],env) ||
+        !private_dir(3,&a) || lstat("attempt",&b) || !same(&a,&b)) return 1;
+    for (int fd=3;fd<=6;fd++) if (fcntl(fd,F_SETFD,FD_CLOEXEC)) return 1;
+    Frozen f={.bindings=fixed,.kind=test.kind,.site=test.site,.delay=test.ms};
+    memcpy(f.fixture,inv.digest[0],32);
+    memcpy(f.supervisor,inv.digest[1],32);
+    memset(f.operations[0],12,16);
+    memset(f.operations[1],13,16);
+    _exit(c519_supervise(&f,3,4,5,6));
+}
+#else
+static bool exclusive(void) {
+    struct sigaction sa;
+    return !sigaction(SIGCHLD,NULL,&sa) && sa.sa_handler==SIG_DFL &&
+           !(sa.sa_flags&SA_NOCLDWAIT);
+}
+static int create_file(int dir,const char *name) {
+    return openat(dir,name,O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_WRONLY,0600);
+}
+static void number(uint8_t *p,uint64_t n,int width) {
+    while (width) { p[--width]=n; n>>=8; }
+}
+static bool reap(pid_t child, Clock *clock,uint64_t start,bool *contained) {
+    Custody c={child,false};
+    for (unsigned i=0;i<8500;i++) {
+        int status;
+        uint64_t now=continuous_tick();
+        if (!sample_tick(clock,now) || !exclusive()) return false;
+        pid_t w=waitpid(child,&status,WNOHANG);
+        if (w==child) {
+            *contained=true;
+            return !c.attempted && WIFEXITED(status) && WEXITSTATUS(status)==0;
+        }
+        if (w!=0 || elapsed(clock,start,now,8000)>=0) return false;
+        if (watchdog(&c,child,elapsed(clock,start,now,7000),w,exclusive()) &&
+            kill(child,SIGKILL)) return false;
+        if (usleep(1000)) return false;
+    }
+    return false;
+}
+int main(int argc,char **argv,char **env) {
+    Inventory inv;
+    Clock clock;
+    Case test;
+    if (argc!=2 || !select_case(argv[1],&test) || !attest(&inv,argv[1],env) ||
+        !exclusive() || !continuous_init(&clock)) return 1;
+    umask(077);
+    if (mkdir("attempt",0700)) return 1;
+    int dir=open("attempt",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat run,check;
+    if (!private_dir(dir,&run) || lstat("attempt",&check) || !same(&run,&check)) return 1;
+    int control=create_file(dir,"control"),worker=create_file(dir,"worker");
+    int log=create_file(dir,"harness"),meta=create_file(dir,"inventory"),pipefd[2];
+    if (control<3 || worker<3 || log<3 || meta<3 || pipe(pipefd) ||
+        fcntl(pipefd[1],F_SETNOSIGPIPE,1) ||
+        dprintf(meta,"%s/attempt\n%llu %llu\n%s\n",inv.path,(unsigned long long)run.st_dev,
+                (unsigned long long)run.st_ino,argv[1])<0) return 1;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t acts;
+    if (posix_spawnattr_init(&attr) || posix_spawnattr_setflags(&attr,POSIX_SPAWN_CLOEXEC_DEFAULT) ||
+        posix_spawn_file_actions_init(&acts)) return 1;
+    for (int i=0;i<3;i++)
+        if (posix_spawn_file_actions_addopen(&acts,i,"/dev/null",O_RDWR,0)) return 1;
+    int source[]={dir,control,worker,pipefd[0]};
+    for (int i=0;i<4;i++) {
+        int fd=fcntl(source[i],F_DUPFD_CLOEXEC,10);
+        if (fd<10 || posix_spawn_file_actions_adddup2(&acts,fd,i+3)) return 1;
+    }
+    char *args[]={"supervisor",argv[1],NULL},*empty[]={NULL};
+    pid_t child;
+    if (posix_spawn(&child,"./supervisor",&acts,&attr,args,empty) || child<=0) return 1;
+    uint64_t start=continuous_tick();
+    close(pipefd[0]);
+    bool ok=sample_tick(&clock,start),contained=false;
+    if (test.cancel) {
+        uint8_t cancel[57]="C5CN\1\1\0\071";
+        memcpy(cancel+8,fixed.bytes+80,48);
+        cancel[56]=1;
+        if (write(pipefd[1],cancel,57)!=57) ok=false;
+    }
+    ok=reap(child,&clock,start,&contained) && ok;
+    if (!contained) return 1; // unresolved direct child, no snapshot or fallback
+    uint8_t slot[256]="C5EV\1\3\0\035";
+    number(slot+8,1,8);
+    number(slot+16,continuous_tick(),8);
+    number(slot+32,clock.numer,4);
+    number(slot+36,clock.denom,4);
+    CC_SHA256(fixed.bytes,240,slot+40);
+    if (write(log,slot,256)!=256 || close(log) ||
+        dprintf(meta,"%d %llu %d\n",child,(unsigned long long)start,ok)<0 || close(meta)) ok=false;
+    uint8_t hash[32];
+    if (!image("oracle",hash,&check) || !same(&check,&inv.files[3]) ||
+        memcmp(hash,inv.digest[3],32)) return 1;
+    char *verify[]={"oracle",argv[1],ok?"reaped":"manual",NULL};
+    execve("./oracle",verify,empty);
+    return 1;
+}
+#endif
+#endif
