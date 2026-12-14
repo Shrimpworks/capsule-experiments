@@ -1,11 +1,19 @@
 // Admission failure is terminal, supervision is independent. Consume
 // only observed authoritative statuses, never infer them from a close.
 #include "peer.h"
-bool finish_custody(Session *s,bool exact_fixture,bool exact_supervisor) {
-    if (!s->failed || !s->supervisor) return false;
-    if (s->child && !exact_fixture) return false;
+bool finish_custody(Session *s,WaitSample w) {
+    // In this fixture the original Supervisor is 41 and its child is 42.
+    if (!s->failed || !s->supervisor || !s->spawn || w.pid!=41 ||
+        !w.exclusive || w.tick<s->spawn || w.tick<s->last ||
+        (w.authoritative && w.still_running)) return false;
+    s->last=w.tick;
+    if (!w.authoritative) {
+        if (w.still_running && w.tick-s->spawn>=7000000000ULL && !s->watchdog)
+            s->watchdog=true;
+        return false;
+    }
+    if (s->child && !w.fixture_absent) return false;
     s->child=false;
-    if (!exact_supervisor) return false;
     s->supervisor=false;
     s->reaped=true;
     s->locked=s->scoped=false;
@@ -48,8 +56,15 @@ bool advance(Session *s,Register *book,const uint8_t request[32],enum step k,Obs
     switch(k) {
     case SUPERVISOR:
         s->supervisor=true;
+        s->spawn=o.now;
         // Successful simulated spawn precedes closure. Preserve outstanding custody.
-        if (o.close_failures) goto fail;
+        for (unsigned fd=0;fd<10;fd++) {
+            unsigned bit=1u<<fd;
+            if (s->attempted & bit) goto fail;
+            s->attempted|=bit;
+            s->uncertain|=(o.close_failures & bit);
+        }
+        if (s->uncertain || o.close_failures>1023) goto fail;
         break;
     case LOCK: case REVOKE: case FIXTURE: case REAP:
         if (!scope_change(s,k)) goto fail;
@@ -57,7 +72,7 @@ bool advance(Session *s,Register *book,const uint8_t request[32],enum step k,Obs
         if (k==REAP) {s->reaped=true;s->child=s->supervisor=false;}
         break;
     case STOP: s->stopped=true; break;
-    case FINALIZE: s->t0=o.now; break;
+    case FINALIZE: if (s->uncertain_scope || s->scoped) goto fail; s->t0=o.now; break;
     default: break;
     }
     if (k>=FINALIZE && (o.now<s->last || !within(s->t0,o.now,1,1))) goto fail;

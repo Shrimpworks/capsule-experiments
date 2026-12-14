@@ -1,8 +1,11 @@
 #include "peer.h"
 
 bool worker_scope(Session *s,bool begin,bool same_store) {
-    if (!s->child || !s->locked || s->failed || !same_store || begin==s->scoped)
+    if (!s->child || !s->locked || s->failed || !same_store ||
+        s->uncertain_scope || begin==s->scoped) {
+        s->uncertain_scope=true;
         return false;
+    }
     s->scoped=begin;
     return true;
 }
@@ -19,7 +22,8 @@ bool scope_change(Session *s,enum step k) {
         return true;
     case FIXTURE: return !s->scoped && s->locked;
     case REAP:
-        s->scoped=s->locked=false;
+        if (s->scoped) s->uncertain_scope=true;
+        s->locked=false;
         return true;
     default: return false;
     }

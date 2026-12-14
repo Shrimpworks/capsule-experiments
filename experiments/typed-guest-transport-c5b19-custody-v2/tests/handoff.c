@@ -19,7 +19,7 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
         if(k==VERIFY) o.now=100+FINALIZE+delay;
         bool accepted=advance(&s,&book,digest,k,o);
         if (accepted && k==FIXTURE) {
-            assert(!worker_scope(&s,true,false));
+
             assert(worker_scope(&s,true,true));
         }
         if (accepted && k==STOP) {
@@ -30,10 +30,28 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
             if(loss>=SUPERVISOR && loss<=FINALIZE)
                 assert(s.stopped && s.reaped);
             if (s.supervisor) {
-                assert(!finish_custody(&s,false,false));
-                assert(s.supervisor && !s.redeemed);
-                assert(finish_custody(&s,true,true) && s.reaped && s.failed);
-                assert(!finish_custody(&s,true,true));
+                assert(s.spawn==100+SUPERVISOR && s.attempted==1023 && s.uncertain==mask);
+                WaitSample w={.pid=41,.tick=s.spawn+6999999999ULL,
+                    .exclusive=true,.still_running=true};
+                assert(!finish_custody(&s,w) && !s.watchdog);
+                if (clean) {
+                    w.authoritative=true;
+                    w.fixture_absent=true;
+                    w.still_running=false;
+                    assert(finish_custody(&s,w) && !s.watchdog);
+                    assert(!finish_custody(&s,w));
+                } else {
+                    ++w.tick;
+                    w.pid=42;
+                    assert(!finish_custody(&s,w) && !s.watchdog);
+                    w.pid=41;
+                    w.exclusive=false;
+                    assert(!finish_custody(&s,w) && !s.watchdog);
+                    w.exclusive=true;
+                    assert(!finish_custody(&s,w) && s.watchdog);
+                    assert(!finish_custody(&s,w) && s.watchdog);
+                }
+                assert(s.reaped==clean && s.supervisor!=clean && s.failed && !s.redeemed);
             }
             if(k<DRAINED) assert(!s.supervisor);
             return false;
@@ -43,6 +61,15 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
 }
 
 int main(void) {
+    for (int leak=0;leak<2;leak++) {
+        Session s={.child=true,.supervisor=true,.locked=true,.next=STOP};
+        Register book={0}; Observation o={.proofs=UINT64_MAX,.now=1};
+        assert(worker_scope(&s,true,leak)==(bool)leak);
+        if (!leak) assert(!worker_scope(&s,true,true));
+        assert(advance(&s,&book,digest,STOP,o) && s.stopped);
+        assert(advance(&s,&book,digest,REAP,o) && s.reaped);
+        assert(!advance(&s,&book,digest,FINALIZE,o) && !s.redeemed);
+    }
 
     for (int late=0;late<4;late++) {
         Transfer t={.writers=8};
