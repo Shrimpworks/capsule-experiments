@@ -25,7 +25,7 @@ typedef struct {
 typedef struct {
     unsigned pid;
     uint64_t birth,sequence;
-    bool presented, durable, cleanup_attempted;
+    bool custody_lost, presented, durable, cleanup_attempted;
     enum step next;
     bool uncertain_scope,failed, activated, issued, scoped, locked, supervisor, child, stopped, reaped, redeemed;
     unsigned attempted, uncertain; uint64_t spawn; bool watchdog;

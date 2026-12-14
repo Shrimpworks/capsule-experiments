@@ -2,17 +2,21 @@
 // only observed authoritative statuses, never infer them from a close.
 #include "peer.h"
 bool finish_custody(Session *s,WaitSample w) {
-    if (!s->supervisor || !s->spawn || w.pid!=s->pid ||
+    if (!s->supervisor || s->custody_lost) return false;
+    if (!s->spawn || w.pid!=s->pid || (w.waited && w.waited!=(int)s->pid) ||
+        (!w.waited && w.status) ||
         w.birth!=s->birth || w.sequence!=s->sequence || w.error ||
-        !w.exclusive || !w.default_chld || w.tick<s->spawn || w.tick<s->last)
+        !w.exclusive || !w.default_chld || w.tick<s->spawn || w.tick<s->last) {
+        // Later samples cannot re-establish uninterrupted authority.
+        s->custody_lost=s->failed=true;
         return false;
+    }
     s->last=w.tick;
     if (!w.waited) {
         if (!w.status && w.tick-s->spawn>=7000000000ULL && !s->watchdog)
             s->watchdog=true;
         return false;
     }
-    if (w.waited!=(int)s->pid) return false;
     // A positive wait consumed the child even on abnormal exit.
     s->supervisor=false;
     s->reaped=true;
@@ -62,6 +66,11 @@ bool advance(Session *s,Register *book,const uint8_t request[32],enum step k,Obs
     if (!s || s->failed) return false;
     if ((unsigned)k>=DONE || k!=s->next) goto fail;
     bool ok=(o.proofs&required(k))==required(k);
+    if (!o.now || o.now<s->last || (k==REAP && o.wait.tick>o.now) ||
+        (!ok && (k==STOP || k==REAP))) {
+        if (s->supervisor) s->custody_lost=true;
+        goto fail;
+    }
     if (o.lost) { s->activated=false; if (k==HELLO) goto fail; }
     if (k==SPEND && !consume(book,request,ok)) goto fail;
     if (k==TRANSFER && (!s->presented || !s->durable)) goto fail;
@@ -92,7 +101,7 @@ bool advance(Session *s,Register *book,const uint8_t request[32],enum step k,Obs
     case FINALIZE: if (s->uncertain_scope || s->scoped) goto fail; s->t0=o.now; break;
     default: break;
     }
-    if (k>=FINALIZE && (o.now<s->last || !within(s->t0,o.now,1,1))) goto fail;
+    if (o.now<s->last || (k>=FINALIZE && !within(s->t0,o.now,1,1))) goto fail;
     s->last=o.now;
     s->next++;
     return true;

@@ -35,7 +35,13 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
             assert(!advance(&s,&book,digest,k,o));
             if(loss>=SUPERVISOR && loss<=FINALIZE)
                 assert(s.stopped && s.reaped);
-            if (s.supervisor) {
+            if (s.custody_lost) {
+                WaitSample later=sample(s.spawn+7000000000ULL);
+                later.waited=0;
+                assert(!finish_custody(&s,later) && !s.watchdog);
+                later.waited=41;
+                assert(!finish_custody(&s,later) && !s.reaped);
+            } else if (s.supervisor) {
                 assert(s.spawn==100+SUPERVISOR && s.attempted==1023 && s.uncertain==mask);
                 WaitSample w=sample(s.spawn+6999999999ULL);
                 w.waited=0;
@@ -52,7 +58,12 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
                         if (variant==2) z.default_chld=false;
                         if (variant==3) z.birth++;
                         if (variant==4) z.sequence++;
-                        assert(!finish_custody(&s,z) && !s.watchdog);
+                        Session broken=s;
+                        assert(!finish_custody(&broken,z) && broken.custody_lost);
+                        assert(!finish_custody(&broken,w) && !broken.watchdog);
+                        z=w;
+                        z.waited=41;
+                        assert(!finish_custody(&broken,z) && !broken.reaped);
                     }
                     assert(!finish_custody(&s,w) && s.watchdog);
                     assert(!finish_custody(&s,w) && s.watchdog);
@@ -67,6 +78,15 @@ static bool run(int fault, uint64_t missing,unsigned mask,bool clean,int loss,ui
 }
 
 int main(void) {
+    for (int i=0;i<3;i++) {
+        Session s={.next=REAP,.supervisor=true,.pid=41,.birth=101,.sequence=7,
+                   .spawn=100,.last=110,.stopped=true};
+        Observation o={.now=i==0?120:130,.wait=sample(130),.proofs=UINT64_MAX};
+        assert(advance(&s,NULL,digest,REAP,o)==(i!=0));
+        o.now=i==2?131:121;
+        assert(advance(&s,NULL,digest,FINALIZE,o)==(i==2));
+        assert(i==2?s.t0==131:s.failed && !s.t0);
+    }
     for (int i=0;i<7;i++) {
         Session s={.supervisor=true,.spawn=1,.pid=41,.birth=101,.sequence=7};
         WaitSample w=sample(10);
