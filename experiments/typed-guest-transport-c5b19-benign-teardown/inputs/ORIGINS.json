@@ -2173,5 +2173,17 @@
       "Same-operation control ordering, full trace/native mechanisms and first-run/admission gates remain deferred; child execution BLOCKED"
     ],
     "review_report_sha256": "b4b3439e43c40466703442212b77b707ac2915bb47f24fca0a2627e239567ee1"
+  },
+  "d1_partial": {
+    "continued_archive_head": "a9c457cb3b89a4ecd8c38684fd3d804d2089214c",
+    "canonical_reference_commit": "3347263cd9057db22aa698e6aad6fc8bb8062e8b",
+    "scope": "synthetic v1 preparation refusal, fixed wall stop and cancellation only",
+    "implementation_sha256": {
+      "go.mod": "5f40cde18c2d82fe5d57f3a8822377c12e473f1026f174165dfecd126bea3eeb",
+      "tests/model_test.go": "5a58ec26d1d8cbc0d02d27ed5339cb0e4ee7d1ba50f491a8363b06bfe157c9f6",
+      "tests/oracle.go": "297e9e72db78c2e6fb35ffcca6045fe793c4654ecb2d399101888d7c8002d249",
+      "tests/oracle_test.go": "8c10cdab499b5e0e9260848548adae83fc788b9f1c26defae054dd06c9cf5b2c"
+    },
+    "d1_accepted": false
   }
 }

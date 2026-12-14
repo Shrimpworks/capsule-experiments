@@ -435,3 +435,390 @@ func TestWriteHistoryRequestBindingAndRejectionOwnership(t *testing.T) {
 	beginAndCheck(t, h, replacement)
 	settleAndCheck(t, h, replacement, 1)
 }
+
+// syntheticAttempt produces an entire fixed trace, independently of the
+// checker. Sequence numbers start at one on each separate writer.
+func syntheticAttempt(t *testing.T, refused bool) (attemptContext, attemptCapture) {
+	t.Helper()
+	ctx := attemptContext{Bindings: obligationFixture(), Numer: 125, Denom: 3, Fixture: [32]byte{44}, Supervisor: [32]byte{55}}
+	a := attemptCapture{Fixture: ctx.Fixture, Supervisor: ctx.Supervisor}
+	tick := uint64(100)
+	add := func(raw []byte) []byte {
+		lane := &a.Lanes[raw[5]-1]
+		binary.BigEndian.PutUint64(raw[8:], uint64(len(*lane)/256+1))
+		binary.BigEndian.PutUint64(raw[16:], tick)
+		*lane = append(*lane, raw...)
+		return (*lane)[len(*lane)-256:]
+	}
+	event := func(k uint16) []byte {
+		raw := eventFieldsFixture(t, k)
+		clear(raw[24:32])
+		clear(raw[72:])
+		return add(raw)
+	}
+	aux := func(k uint16, at uint64) { binary.BigEndian.PutUint64(event(k)[24:], at) }
+	event(29)
+	event(1)
+	var identity [32]byte
+	operation := func(k, outcome byte) {
+		r := historyRequest(t, k, uint64(k), k+10, 12, k != 1, 1)
+		if k >= 2 {
+			copy(r[307:], identity[:])
+		}
+		if k == 3 {
+			copy(r[339:], identity[:])
+		}
+		send := writeResultFixture(t, 3, r, 0, 397, 0)
+		add(send.Before.Event)
+		add(send.Result)
+		worker := writeResultFixture(t, 5, r, outcome, 98, 0)
+		store := bytes.Clone(send.Before.Event)
+		store[5] = 2
+		store[7] = 27
+		store[180] = outcome
+		add(store)
+		add(worker.Before.Event)
+		add(worker.Result)
+		apply := receivedAppliedFixture(t, r, outcome, 1, 1)
+		add(apply.Received.Event)
+		add(apply.Applied)
+		a.Frames = append(a.Frames, attemptFrames{bytes.Clone(r), bytes.Clone(r), bytes.Clone(worker.Before.Reply), bytes.Clone(apply.Received.Reply)})
+		if outcome == 1 {
+			a.Record = recordFromRequest(r)
+		}
+	}
+	if refused {
+		operation(1, 2)
+		return ctx, a
+	}
+	operation(1, 1)
+	aux(2, 100)
+	event(9)
+	spawn := event(10)
+	spawn[163] = 42
+	spawn[167] = 42
+	var err error
+	identity, err = deriveProcessIdentity(ctx.Bindings.Attempt, 42, binary.BigEndian.Uint64(spawn[8:]), tick, ctx.Fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := func(k uint16) []byte { r := event(k); copy(r[128:], identity[:]); r[163] = 42; return r }
+	owned(11)
+	operation(2, 1)
+	aux(2, 100)
+	event(13)
+	event(14)
+	event(15)[167] = 1
+	aux(16, tick)
+	tick += 24_000_000
+	aux(17, tick)
+	aux(19, tick)
+	owned(23)
+	owned(24) // WNOHANG returns zero before signal latch.
+	owned(20)
+	owned(21)
+	owned(22)
+	tick += 24000 // First post-signal wait is paced from the live result.
+	owned(23)
+	wait := owned(24)
+	wait[167] = 42
+	wait[179] = 9
+	owned(25)
+	operation(3, 1)
+	return ctx, a
+}
+
+func TestOfflineAttempt(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		ctx, a := syntheticAttempt(t, refused)
+		want := absenceRecorded
+		if refused {
+			want = preparationRefused
+		}
+		if got, err := checkAttempt(ctx, a); err != nil || got != want {
+			t.Fatalf("refused=%t: got %v %v", refused, got, err)
+		}
+	}
+}
+
+func TestAttemptMissingAndReorderedEvents(t *testing.T) {
+	for _, refuse := range []bool{true, false} {
+		_, original := syntheticAttempt(t, refuse)
+		for i, lane := range original.Lanes {
+			for at := 0; at < len(lane); at += 256 {
+				ctx, a := syntheticAttempt(t, refuse)
+				raw := a.Lanes[i]
+				raw = append(raw[:at], raw[at+256:]...)
+				for off := at; off < len(raw); off += 256 {
+					binary.BigEndian.PutUint64(raw[off+8:], uint64(off/256+1))
+				}
+				a.Lanes[i] = raw
+				if got, err := checkAttempt(ctx, a); err == nil || got != invalidAttempt {
+					t.Fatalf("omitted lane %d offset %d accepted", i, at)
+				}
+				if at+256 < len(lane) {
+					ctx, a = syntheticAttempt(t, refuse)
+					left, right := a.Lanes[i][at:at+256], a.Lanes[i][at+256:at+512]
+					tmp := bytes.Clone(left)
+					copy(left, right)
+					copy(right, tmp)
+					binary.BigEndian.PutUint64(left[8:], uint64(at/256+1))
+					binary.BigEndian.PutUint64(right[8:], uint64(at/256+2))
+					if got, err := checkAttempt(ctx, a); err == nil || got != invalidAttempt {
+						t.Fatalf("reordered lane %d offset %d accepted", i, at)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAttemptMutations(t *testing.T) {
+	for name, change := range map[string]func(*attemptCapture){
+		"fixture":              func(a *attemptCapture) { a.Fixture[0]++ },
+		"supervisor":           func(a *attemptCapture) { a.Supervisor[0]++ },
+		"extra-frame":          func(a *attemptCapture) { a.Frames = append(a.Frames, a.Frames[0]) },
+		"missing-frame":        func(a *attemptCapture) { a.Frames = a.Frames[:2] },
+		"worker-received":      func(a *attemptCapture) { a.Frames[1].WorkerReceived[308]++ },
+		"worker-sent":          func(a *attemptCapture) { a.Frames[1].WorkerSent[66]++ },
+		"control-received":     func(a *attemptCapture) { a.Frames[0].Received[66]++ },
+		"stale-record":         func(a *attemptCapture) { a.Record = recordFromRequest(a.Frames[1].Request) },
+		"terminal-corrupt":     func(a *attemptCapture) { a.Record[390]++ },
+		"timebase":             func(a *attemptCapture) { a.Lanes[0][39]++ },
+		"binding":              func(a *attemptCapture) { a.Lanes[0][41]++ },
+		"clock-regression":     func(a *attemptCapture) { binary.BigEndian.PutUint64(a.Lanes[0][272:], 1) },
+		"harness-substitution": func(a *attemptCapture) { a.Lanes[2][7] = 25 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, a := syntheticAttempt(t, false)
+			change(&a)
+			if v, err := checkAttempt(ctx, a); err == nil || v != invalidAttempt {
+				t.Fatal("mutation accepted")
+			}
+		})
+	}
+	for _, m := range []struct {
+		kind   uint16
+		offset int
+	}{
+		{2, 31}, {4, 167}, {6, 171}, {8, 181}, {10, 167}, {11, 128}, {15, 167}, {16, 31}, {17, 31}, {19, 31}, {20, 163}, {21, 128}, {22, 171}, {23, 163}, {24, 167}, {24, 179}, {25, 128}, {27, 180},
+	} {
+		ctx, a := syntheticAttempt(t, false)
+		changed := false
+		for _, raw := range a.Lanes {
+			for len(raw) > 0 {
+				if binary.BigEndian.Uint16(raw[6:]) == m.kind {
+					raw[m.offset] ^= 1
+					changed = true
+					break
+				}
+				raw = raw[256:]
+			}
+		}
+		if v, err := checkAttempt(ctx, a); !changed || err == nil || v != invalidAttempt {
+			t.Fatalf("mutation %+v not rejected", m)
+		}
+	}
+}
+
+func TestAttemptClocks(t *testing.T) {
+	ctx, a := syntheticAttempt(t, false)
+	// No global time ordering. Worker observations need not share control's watermark.
+	for r := a.Lanes[1]; len(r) > 0; r = r[256:] {
+		binary.BigEndian.PutUint64(r[16:], 100_000_000)
+	}
+	if v, err := checkAttempt(ctx, a); err != nil || v != absenceRecorded {
+		t.Fatal("cross-lane timestamp ordering")
+	}
+	for _, tc := range []struct {
+		kind  byte
+		delta uint64
+		ok    bool
+	}{
+		{17, 1, false}, {19, 28_776_000, true}, {19, 28_776_001, false}, {21, 23_976_000, true}, {21, 23_976_001, false}, {15, 24_000_000, false},
+	} {
+		ctx, a := syntheticAttempt(t, false)
+		delay := false
+		for raw := a.Lanes[0]; len(raw) > 0; raw = raw[256:] {
+			delay = delay || raw[7] == tc.kind
+			if tc.kind == 15 && raw[7] == 17 {
+				break
+			}
+			if delay {
+				binary.BigEndian.PutUint64(raw[16:], binary.BigEndian.Uint64(raw[16:])+tc.delta)
+			}
+		}
+		if v, err := checkAttempt(ctx, a); (err == nil && v == absenceRecorded) != tc.ok {
+			t.Fatalf("delay %+v: %v", tc, err)
+		}
+	}
+	if ctx.elapsed(1, ^uint64(0), 1_000_000_000) <= 0 {
+		t.Fatal("wrapped product")
+	}
+}
+
+// The fixture can be cancelled before start or immediately after start.
+// Control ingress supplies the action tick, never a harness timestamp.
+func cancelledAttempt(t *testing.T, beforeStart bool) (attemptContext, attemptCapture) {
+	ctx, a := syntheticAttempt(t, false)
+	raw := a.Lanes[0]
+	for i := 0; i < len(raw); i += 256 {
+		if beforeStart && raw[i+7] == 13 {
+			raw = append(raw[:i-256], raw[i+4*256:]...)
+			break
+		}
+	}
+	active := false
+	for i := 0; i < len(raw); i += 256 {
+		e := raw[i : i+256]
+		binary.BigEndian.PutUint64(e[8:], uint64(i/256+1))
+		if e[7] == 17 {
+			e[7] = 12
+			clear(e[24:32])
+			active = true
+		}
+		if active {
+			binary.BigEndian.PutUint64(e[16:], binary.BigEndian.Uint64(e[16:])-24_000_100+101)
+		}
+		if e[7] == 19 {
+			binary.BigEndian.PutUint64(e[24:], 101)
+		}
+	}
+	a.Lanes[0] = raw
+	a.Cancel = append([]byte{'C', '5', 'C', 'N', 1, 1, 0, 57}, ctx.Bindings.Attempt[:]...)
+	a.Cancel = append(a.Cancel, ctx.Bindings.Approval[:]...)
+	a.Cancel = append(a.Cancel, ctx.Bindings.Registration[:]...)
+	a.Cancel = append(a.Cancel, 1)
+	return ctx, a
+}
+func TestCancellationStopsWithoutStartAuthority(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		c, a := cancelledAttempt(t, before)
+		if v, err := checkAttempt(c, a); err != nil || v != absenceRecorded {
+			t.Fatalf("before=%t: %v", before, err)
+		}
+		a.Cancel[10] ^= 1
+		if _, err := checkAttempt(c, a); err == nil {
+			t.Fatal("wrong attempt")
+		}
+		a.Cancel = nil
+		if _, err := checkAttempt(c, a); err == nil {
+			t.Fatal("missing cancellation frame")
+		}
+	}
+}
+func TestTraceCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		pairs, other int
+		ok           bool
+	}{
+		{6999, 512, true}, {7000, 512, false}, {6999, 513, false}, {-1, 1, false}, {1, -1, false},
+	} {
+		if withinControlBudget(tc.pairs, tc.other) != tc.ok {
+			t.Fatalf("budget: %+v", tc)
+		}
+	}
+}
+
+func TestWaitPacingAndBudget(t *testing.T) {
+	for _, tc := range []struct {
+		count int
+		step  uint64
+		ok    bool
+	}{
+		{2, 23999, false}, {2, 24000, true}, {1001, 24000, true}, {1002, 24000, false}, {6999, 24000, false}, {7000, 24000, false},
+	} {
+		ctx, a := syntheticAttempt(t, false)
+		raw := a.Lanes[0]
+		start := 0
+		for start < len(raw) && raw[start+7] != 22 {
+			start += 256
+		}
+		if start == len(raw) {
+			t.Fatal("missing wait")
+		}
+		start += 256
+		out := bytes.Clone(raw[:start])
+		for n := 0; n < tc.count-2; n++ {
+			pair := bytes.Clone(raw[start : start+512])
+			clear(pair[256+164 : 256+180])
+			out = append(out, pair...)
+		}
+		out = append(out, raw[start:]...)
+		for i := start; i < len(out); i += 256 {
+			index := min(1+(i-start)/512, tc.count-1)
+			binary.BigEndian.PutUint64(out[i+8:], uint64(i/256+1))
+			binary.BigEndian.PutUint64(out[i+16:], 24_000_100+uint64(index)*tc.step)
+		}
+		a.Lanes[0] = out
+		v, err := checkAttempt(ctx, a)
+		if (err == nil && v == absenceRecorded) != tc.ok {
+			t.Fatalf("wait pacing %+v: %v", tc, err)
+		}
+	}
+}
+
+func TestPreSignalObservation(t *testing.T) {
+	for _, change := range []string{"missing", "pid", "identity", "terminal", "errno", "failed"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, a := syntheticAttempt(t, false)
+			raw := a.Lanes[0]
+			at := 0
+			for at < len(raw) && raw[at+7] != 23 {
+				at += 256
+			}
+			result := raw[at+256 : at+512]
+			switch change {
+			case "missing":
+				raw = append(raw[:at], raw[at+512:]...)
+				for i := at; i < len(raw); i += 256 {
+					binary.BigEndian.PutUint64(raw[i+8:], uint64(i/256+1))
+				}
+				a.Lanes[0] = raw
+			case "pid":
+				result[163]++
+			case "identity":
+				result[128]++
+			case "terminal":
+				result[167] = 42
+				result[179] = 9
+			case "errno":
+				result[171] = 10
+			case "failed":
+				binary.BigEndian.PutUint32(result[164:], ^uint32(0))
+				result[171] = 10
+			}
+			if v, err := checkAttempt(ctx, a); err == nil || v != invalidAttempt {
+				t.Fatal("unsafe signal accepted")
+			}
+		})
+	}
+}
+
+func TestTerminalWait(t *testing.T) {
+	for _, variant := range []string{"status", "pid", "errno"} {
+		t.Run(variant, func(t *testing.T) {
+			c, a := syntheticAttempt(t, false)
+			raw := a.Lanes[0]
+			for i := len(raw) - 256; i >= 0; i -= 256 {
+				if raw[i+7] != 24 {
+					continue
+				}
+				switch variant {
+				case "status":
+					raw[i+179] = 15
+				case "pid":
+					raw[i+167]++
+					raw[i+179] = 0
+				case "errno":
+					raw[i+171] = 10
+				}
+				if v, err := checkAttempt(c, a); err == nil || v != invalidAttempt {
+					t.Fatal("terminal substitution accepted")
+				}
+				return
+			}
+			t.Fatal("missing terminal wait")
+		})
+	}
+}

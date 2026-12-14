@@ -1801,3 +1801,76 @@ not reviewer reruns. Reviewed source/test bytes remain unchanged; only acceptanc
 metadata follows the freeze. Brain owns immutable pinning and canonical publication;
 archive PR #38 remains draft. Full Gate 3 remains IN_PROGRESS — TRENDING_GOOD;
 child execution, Gates 4–6 and admission remain BLOCKED. No child fixture ran.
+
+## D1 offline integration checkpoint, December 13, 2026
+
+IN_PROGRESS — TRENDING_GOOD for D1. This is a partial implementation of the
+[completion plan](https://github.com/Shrimpworks/capsule-corp/blob/3347263cd9057db22aa698e6aad6fc8bb8062e8b/docs/C5B19_GATE3_COMPLETION_PLAN.md).
+Only deterministic synthetic evidence was consumed. The checker has no
+executable entry point, Supervisor import, process operations or result authority.
+Gate 4, native execution and product admission remain BLOCKED.
+
+### Supported observations
+
+Can the existing byte checks distinguish a complete fixed attempt from
+partial or contradictory evidence? The v1 test adapter uses one-based lane
+sequences, caller-supplied expected and observed executable digests, a single
+payload-free harness entry and per-operation request/reply captures. These are
+synthetic conventions pending producer integration. The digest comparisons do
+not establish the origin of an executable. No claimed pass bit is consumed.
+
+- A failed, control-applied preparation with no record or child observations
+  yields preparationRefused. Missing worker/control correspondence fails.
+- Confirmed preparation, runner identity, and terminal settlement are required
+  for absenceRecorded. A wall stop or exact cancellation before or after start
+  may lead to this result. Setup and wall service use the original anchors.
+  The exact child must be observed live before the signal latch. Each later
+  wait is paced from the previous zero result. Only the synthetic forced-stop
+  status 9 and exact PID can support the modeled absence. The final record
+  must correspond to the accepted terminal operation.
+- All other histories return invalidAttempt. Unsupported histories include
+  potentially valid diagnostic cases. This verdict alone cannot distinguish
+  actual timing failure from missing evidence. No verdict grants public
+  completion or capacity.
+
+### Reproduction and limits
+
+From this experiment directory on Darwin ARM64, export GOTOOLCHAIN=go1.25.13
+and GOPROXY=off. Run go test -count=1 ./..., go test -race -count=1 ./...,
+go vet ./... and go build ./... against the offline Go package only.
+
+The first test failed to compile without checkAttempt. A one-tick late wall
+service initially passed and now fails. Fresh review 1 identified missing
+pre-latch live observation. TestPreSignalObservation/missing reproduced
+acceptance of an unsafe trace before correction. Review 2 confirmed the
+corrected ordering and highlighted the missing terminal-status mutation.
+TestTerminalWait now distinguishes the final wait from the initial live check.
+
+The synthetic generators retain the input traces and changes. Removing
+each of the following checks individually in a temporary copy produced
+the indicated failing tests, then the original source was restored.
+
+| Removed or weakened check | Observed failing case |
+| --- | --- |
+| Pre-latch identity | TestPreSignalObservation/pid |
+| Wait pacing | TestWaitPacingAndBudget, 23,999 ticks |
+| Exact wall service | TestAttemptClocks, one tick late |
+| Setup equality refusal | TestAttemptClocks, delayed token result at 24,000,000 ticks |
+| Latest terminal record | TestAttemptMutations/stale-record |
+| Supervisor digest comparison | TestAttemptMutations/supervisor |
+| Absence identity | TestAttemptMutations, kind 25 offset 128 |
+| High product word | TestAttemptClocks, wrapped product |
+| Terminal status | TestTerminalWait/status |
+| Terminal PID and status together | TestTerminalWait/pid |
+
+The setup mutation originally survived because the test shifted wall service
+as well. Restricting the delay to the token result and post-service isolated
+the intended bound. The terminal PID comparison alone survived because the
+field decoder requires matching PID for nonzero status and this grammar
+requires status 9. The paired mutation failed. No exhaustive coverage claim.
+
+Remaining D1 work includes pending and uncertain writes during stop,
+same-tick races, store fault sites, explicit timing/failure classifications,
+full trace capacity and readiness/EOF/EINTR simulations, C5b18 differential
+coverage and integrated restoration evidence. The current budget test checks
+arithmetic and paced waits only. D2–D4 and first-run work are not accepted.
