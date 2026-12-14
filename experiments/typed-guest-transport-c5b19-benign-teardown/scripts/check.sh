@@ -4,6 +4,16 @@ export GOTOOLCHAIN=go1.25.13 GOPROXY=off
 export GOWORK=off GOENV=off GOFLAGS=
 umask 077
 build=$(scripts/build.sh)
+python3 -I - "$build" <<'PY'
+from pathlib import Path
+import json,hashlib,sys
+b=Path(sys.argv[1])
+d=json.loads(Path('inputs/ORIGINS.json').read_text())['d4']
+for root,key in [(b,'sha256'),(Path.cwd(),'sources_excluding_self_and_plan')]:
+ for name,h in d[key].items():
+  if hashlib.sha256((root/name).read_bytes()).hexdigest()!=h: raise SystemExit('inventory mismatch '+name)
+
+PY
 out=$(mktemp -d /private/tmp/c519-check.XXXXXXXX)
 echo "build=$build tests=$out"
 for unit in fixture harness; do
@@ -40,7 +50,12 @@ python3 "$out/mut3.py" "$out"
 sed -e 's/^var fixture=.*/var fixture=[32]byte{44}/' -e 's/^var supervisor=.*/var supervisor=[32]byte{55}/' "$build/fixed.go" >"$out/synthetic.go"
 cp "$build/main.go" "$build/oracle.go" "$out/"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$out/replay" "$out/main.go" "$out/synthetic.go" "$out/oracle.go"
+# Keep the accepted D3 traces untouched. Change only the fake cancel
+# arrival in a private simulation to match the harness delivery schedule.
+sed 's/if (scenario("startTie")) sim.cancel_at=sim.now;/if (scenario("cancel")) sim.cancel_at=12000001;/' inputs/supervisor.c >"$out/delayed.c"
+clang -std=c11 -Wall -Wextra -Werror -DC519_SIM -Iinputs "$out/delayed.c" inputs/clock.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/delayed"
 python3 -I - "$out" <<'PY'
+import re
 import subprocess,sys,pathlib
 out=pathlib.Path(sys.argv[1])
 root=out/'attempt'
@@ -48,32 +63,58 @@ root.mkdir()
 def replay(case,state,ok):
  p=subprocess.run([out/'replay',case,state],cwd=out,timeout=12,capture_output=True)
  assert p.returncode==(0 if ok else 1),(case,p.stdout,p.stderr)
-for case in ['normal','cancel']:
- raw=(out/'traces'/(case+'-0-0-0-0-2')).read_bytes()
+classified=positive=0
+for path in sorted((out/'traces').iterdir()):
+ name,k,s,ms,blocked,want=path.name.split('-')
+ if name=='tie': case=k+'-'+chr(64+int(s))+'-'+ms
+ elif name[0] in 'EF' and name[1:].isdigit(): case='0-'+name[0]+'-'+name[1:]
+ elif name in ('normal','cancel','refusal','pending','esrch','lost'): case=name if name=='cancel' else 'normal'
+ else: continue
+ raw=path.read_bytes()
+ if name=='cancel':
+  vector=bytes.fromhex(re.search(r'"(43353139[0-9a-f]+)"',pathlib.Path("source/store/store_test.go").read_text())[1])
+  raw=subprocess.run([out/'delayed','cancel','0','0','0','0'],input=vector[8:248],capture_output=True,timeout=10,check=True).stdout
  blocks=[]
  for i in range(17):
   n=int.from_bytes(raw[:4],'big')
   blocks.append(raw[4:4+n])
   raw=raw[4+n:]
  assert not raw
- for j,(name,size) in enumerate([('control',32768),('worker',1024)]):
+ for j,(lane,size) in enumerate([('control',32768),('worker',1024)]):
   requests=blocks[5+j::4]
   replies=blocks[8-j::4]
   cancel=blocks[3] if not j else b''
   trailer=(len(blocks[j])//256).to_bytes(4,'big')+bytes([sum(map(bool,requests)),sum(map(bool,replies)),bool(cancel),0])
-  (root/name).write_bytes(blocks[j].ljust(size*256,b'\0')+b''.join(q.ljust(397,b'\0') for q in requests)+b''.join(r.ljust(98,b'\0') for r in replies)+cancel.ljust(57,b'\0')+trailer)
+  (root/lane).write_bytes(blocks[j].ljust(size*256,b'\0')+b''.join(q.ljust(397,b'\0') for q in requests)+b''.join(r.ljust(98,b'\0') for r in replies)+cancel.ljust(57,b'\0')+trailer)
+ # Replace D3's synthetic pre-run harness timestamp with post-reap time.
+ last=max(int.from_bytes(l[i+16:i+24],'big') for l in blocks[:2] for i in range(0,len(l),256))+1
+ blocks[2]=blocks[2][:16]+last.to_bytes(8,'big')+blocks[2][24:]
  (root/'harness').write_bytes(blocks[2])
- (root/'record').write_bytes(blocks[4])
+ if blocks[4]: (root/'record').write_bytes(blocks[4])
+ elif (root/'record').exists(): (root/'record').unlink()
+ def be(x,n):return x.to_bytes(n,'big')
+ last=int.from_bytes(blocks[2][16:24],'big')
+ custody=be(42,4)+be(1,8)+be(last,8)+be(42,4)+bytes(24)
+ custody+=(be(12000001,8)+be(57,4) if case=='cancel' else bytes(12))+bytes(4)
+ (root/'custody').write_bytes(custody)
  observed=case.encode().ljust(16,b'\0')+bytes([44])+bytes(31)+bytes([55])+bytes(31)+bytes([1])
  (root/'observed').write_bytes(observed)
+ probe=subprocess.run([out/'replay',case,'manual'],cwd=out,timeout=12,capture_output=True)
+ assert probe.returncode==1 and ('classification='+want+' ').encode() in probe.stdout,(name,case,want,probe.stdout,probe.stderr)
+ classified+=1
+ if name not in ('normal','cancel'):continue
+ positive+=1
  replay(case,'reaped',True)
+ (root/'custody').write_bytes(custody[:32]+be(99,8)+custody[40:])
+ replay(case,'reaped',False)
+ (root/'custody').write_bytes(custody)
  for edge in ('0-E-1600','0-F-1600'):
   (root/'observed').write_bytes(edge.encode().ljust(16,b'\0')+observed[16:])
   replay(edge,'reaped',False)
  (root/'observed').write_bytes(observed)
  replay(case,'manual',False)
  replay('cancel' if case=='normal' else 'normal','reaped',False)
- for name in ['control','worker','harness','record','observed']:
+ for name in ['control','worker','harness','record','observed','custody']:
   f=root/name
   b=f.read_bytes()
   f.write_bytes(bytes([b[0]^1])+b[1:])
@@ -81,5 +122,6 @@ for case in ['normal','cancel']:
   f.write_bytes(b[:-1])
   replay(case,'reaped',False)
   f.write_bytes(b)
+assert positive==2 and classified==46,(positive,classified)
 print("PASSED packaged synthetic oracle and damaged snapshots")
 PY

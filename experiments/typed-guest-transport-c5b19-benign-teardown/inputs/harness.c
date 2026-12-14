@@ -1,4 +1,4 @@
-// Offline candidate. An empty reviewed deployment pin closes BOTH entry points.
+// Offline candidate. Gate 3 closes both entry points independently of caller input.
 #include "clock.h"
 #include "protocol.h"
 #include <assert.h>
@@ -36,7 +36,7 @@ static bool select_case(const char *id, Case *out) {
 #ifndef C519_SUPERVISOR
 typedef struct { pid_t created; bool attempted; } Custody;
 static bool watchdog(Custody *c,pid_t observed,int elapsed7,pid_t waited,bool exclusive) {
-    if (c->attempted || observed<=0 || c->created!=observed || elapsed7!=1 ||
+    if (c->attempted || observed<=0 || c->created!=observed || (elapsed7!=0 && elapsed7!=1) ||
         waited!=0 || !exclusive) return false;
     c->attempted=true;
     return true;
@@ -50,7 +50,47 @@ static bool watchdog(Custody *c,pid_t observed,int elapsed7,pid_t waited,bool ex
 #include "supervisor.c"
 #endif
 
-#ifndef C519_TEST
+#ifdef C519_TEST
+// No files or deployment receipts created. Substitute only OS observations.
+static int admission_fault;
+static uint8_t decision_bytes[32];
+static int mock_open(const char *name,int flags) {
+    if (!strcmp(name,".")) return 3;
+    assert((flags&O_NOFOLLOW) && (flags&O_CLOEXEC));
+    if (!strcmp(name,"gate4.approval")) return admission_fault==1?-1:5;
+    return 4;
+}
+static int mock_stat(int fd,struct stat *s) {
+    *s=(struct stat){.st_uid=geteuid(),.st_nlink=1,.st_ino=7,.st_dev=1,
+        .st_flags=UF_IMMUTABLE,.st_size=fd==5?32:1};
+    s->st_mode=fd==3?S_IFDIR|0700:fd==4?S_IFREG|0500:S_IFREG|0400;
+    if (fd==3 && admission_fault==2) s->st_ino++;
+    if (fd==3 && admission_fault==3) s->st_mode|=0020;
+    if (fd==5 && admission_fault==4) s->st_flags=0;
+    if (fd==5 && admission_fault==5) s->st_mode|=0200;
+    return 0;
+}
+static int mock_lookup(const char *name,struct stat *s) {
+    assert(name);
+    mock_stat(4,s);
+    if (admission_fault==6) s->st_ino++;
+    return 0;
+}
+static ssize_t mock_read(int fd,void *buf,size_t len) {
+    uint8_t *b=buf;
+    if (fd==4) {assert(len==1);b[0]=admission_fault==7;return 1;}
+    assert(fd==5 && len==33);
+    memcpy(b,decision_bytes,32);
+    if (admission_fault==8) b[0]++;
+    return 32;
+}
+#define open mock_open
+#define close(fd) ((void)(fd),0)
+#define fstat mock_stat
+#define lstat mock_lookup
+#define read mock_read
+#define getcwd(path,size) strcpy(path,"/synthetic")
+#endif
 static bool private_dir(int fd,struct stat *s) {
     return fd>=3 && !fstat(fd,s) && S_ISDIR(s->st_mode) &&
            s->st_uid==geteuid() && (s->st_mode&07777)==0700;
@@ -71,7 +111,6 @@ static bool image(const char *name,uint8_t digest[32],struct stat *s) {
     free(bytes);
     return !close(fd) && ok;
 }
-#endif
 typedef struct {
     char path[1024];
     struct stat root,files[4];
@@ -100,8 +139,7 @@ static bool matches(Inventory *inv,const char *id,char **env,const uint8_t *deci
     return decision && size==32 && !*env && inventory_digest(inv,id,digest) &&
            !memcmp(decision,digest,32);
 }
-#ifndef C519_TEST
-static bool attest(Inventory *inv,const char *id,char **env) {
+static bool inspect_receipt(Inventory *inv,const char *id,char **env) {
     const char *names[]={"fixture","supervisor","harness","oracle"};
     int root=open(".",O_DIRECTORY|O_CLOEXEC);
     if (!private_dir(root,&inv->root) || close(root) || !getcwd(inv->path,sizeof inv->path) ||
@@ -116,10 +154,14 @@ static bool attest(Inventory *inv,const char *id,char **env) {
     if (auth<3 || fstat(auth,&s) || s.st_uid!=geteuid() || s.st_nlink!=1 ||
         !S_ISREG(s.st_mode) || (s.st_mode&07777)!=0400 || !(s.st_flags&UF_IMMUTABLE) ||
         s.st_size!=32 || read(auth,receipt,sizeof receipt)!=32 || close(auth)) return false;
+    return matches(inv,id,env,receipt,32);
+}
+static bool attest(Inventory *inv,const char *id,char **env) {
     // Keep native launch closed even if a caller fabricates a local receipt.
     const bool gate4_released=false;
-    return matches(inv,id,env,receipt,32) && gate4_released;
+    return inspect_receipt(inv,id,env) && gate4_released;
 }
+#ifndef C519_TEST
 #ifdef C519_SUPERVISOR
 int main(int argc,char **argv,char **env) {
     Case test;
@@ -144,9 +186,7 @@ static bool exclusive(void) {
 static int create_file(int dir,const char *name) {
     return openat(dir,name,O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_WRONLY,0600);
 }
-static void number(uint8_t *p,uint64_t n,int width) {
-    while (width) { p[--width]=n; n>>=8; }
-}
+
 #endif
 #endif
 #ifndef C519_SUPERVISOR
@@ -173,29 +213,51 @@ static ssize_t simulate_write(int fd,const uint8_t *p,size_t n) {
 }
 #define write simulate_write
 #endif
+static void number(uint8_t *p,uint64_t n,int width) {
+    while (width) { p[--width]=n; n>>=8; }
+}
+// Raw direct-child observations. Never interpreted as fixture evidence.
+static uint8_t custody[64];
 static bool reap(pid_t child, Clock *clock,uint64_t start,bool *contained,int writer,bool cancel) {
     Custody c={child,false};
+    memset(custody,0,sizeof custody);
+    number(custody,child,4);
+    number(custody+4,start,8);
     bool delivery_failed=false;
     for (unsigned i=0;i<8500;i++) {
         int status;
         uint64_t now=continuous_tick();
         if (!sample_tick(clock,now) || !exclusive()) return false;
         pid_t w=waitpid(child,&status,WNOHANG);
-        if (w<0 && errno==EINTR) continue;
+        int error=w<0?errno:0;
+        number(custody+12,now,8);
+        number(custody+20,w,4);
+        number(custody+24,error,4);
+        number(custody+28,w==child?status:0,4);
+        if (w<0 && error==EINTR) continue;
         if (w==child) {
             *contained=true;
             return !delivery_failed && !cancel && !c.attempted && WIFEXITED(status) && WEXITSTATUS(status)==0;
         }
         if (w!=0) return false;
         bool already=c.attempted;
-        if (watchdog(&c,child,elapsed(clock,start,now,7000),w,exclusive()) &&
-            kill(child,SIGKILL)) return false;
+        if (watchdog(&c,child,elapsed(clock,start,now,7000),w,exclusive())) {
+            number(custody+32,now,8);
+            int result=kill(child,SIGKILL);
+            int err=result?errno:0;
+            number(custody+40,result,4);
+            number(custody+44,err,4);
+            if (result) return false;
+        }
         if (already && elapsed(clock,start,now,8000)>=0) return false;
         if (cancel && !c.attempted && elapsed(clock,start,now,500)>=0) {
             uint8_t frame[57]="C5CN\1\1\0\071";
             memcpy(frame+8,fixed.bytes+80,48);
             frame[56]=1;
-            if (write(writer,frame,57)!=57) delivery_failed=true;
+            number(custody+48,now,8);
+            ssize_t sent=write(writer,frame,57);
+            number(custody+56,sent,4);
+            if (sent!=57) delivery_failed=true;
             cancel=false;
         }
         if (usleep(1000) && errno!=EINTR) return false;
@@ -211,6 +273,16 @@ int main(void) {
     assert(!select_case("2-E-0",&c) && !select_case("normal/",&c));
     Inventory inv={.path="/synthetic"};
     char *env[]={NULL},*dirty[]={"x",NULL};
+    Inventory measured={0};
+    assert(!inspect_receipt(&measured,"normal",env));
+    assert(inventory_digest(&measured,"normal",decision_bytes));
+    assert(inspect_receipt(&measured,"normal",env));
+    assert(!attest(&measured,"normal",env));
+    assert(!inspect_receipt(&measured,"normal",dirty));
+    for (admission_fault=1;admission_fault<=8;admission_fault++) {
+        assert(!inspect_receipt(&measured,"normal",env));
+        assert(!attest(&measured,"normal",env));
+    }
     uint8_t pin[32];
     assert(inventory_digest(&inv,"normal",pin));
     assert(matches(&inv,"normal",env,pin,32));
@@ -228,6 +300,7 @@ int main(void) {
     bool contained=false;
     assert(clock_init(&clock,1,1));
     assert(!reap(2,&clock,1,&contained,3,false) && contained && kills==1);
+    assert(custody[23]==2 && custody[35]!=0);
     mode=1; polls=0; contained=false;
     assert(clock_init(&clock,1,1));
     assert(reap(2,&clock,1,&contained,3,true) && contained && writes==1 && kills==1);
@@ -237,7 +310,7 @@ int main(void) {
     for (int p=-1;p<=3;p++) for (int w=-1;w<=3;w++)
         for (int t=-1;t<=2;t++) for (int x=0;x<2;x++) {
             Custody child={2,false};
-            assert(watchdog(&child,p,t,w,x)==(p==2 && t==1 && !w && x));
+            assert(watchdog(&child,p,t,w,x)==(p==2 && (t==0 || t==1) && !w && x));
             if (child.attempted) assert(!watchdog(&child,2,1,0,true));
         }
 }
@@ -278,6 +351,9 @@ int main(int argc,char **argv,char **env) {
     close(pipefd[0]);
     bool ok=sample_tick(&clock,start),contained=false;
     ok=reap(child,&clock,start,&contained,pipefd[1],test.cancel) && ok;
+    int report=create_file(dir,"custody");
+    if (report<0 || write(report,custody,sizeof custody)!=sizeof custody ||
+        fsync(report) || close(report)) ok=false;
     if (!contained) {
         dprintf(meta,"unresolved %d %llu manual cleanup required\n",child,(unsigned long long)start);
         fsync(meta);

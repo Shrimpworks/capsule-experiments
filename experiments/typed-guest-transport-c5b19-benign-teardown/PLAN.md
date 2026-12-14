@@ -2243,3 +2243,27 @@ is insufficient to grant authority. Native and script release switches
 are both hard closed. No provisioned receipt or live path is tested.
 Gate 4 must review the separate owner release process and any changed bytes
 before a first run. A failed or unresolved attempt preserves all evidence.
+
+## D4 second review correction
+
+GPT-6.2 Sol High marked c23f7b5 BLOCKED. The exact-deadline
+watchdog assertion failed before correcting the elapsed comparison, then
+passed. The harness preserves a separate 64-byte custody sidecar, even
+on unresolved direct-child custody. Big-endian fields are PID (4), start
+tick (8), last poll tick (8), wait result, errno and status (4 each),
+watchdog tick (8), result and errno (4 each), cancellation tick (8),
+write result (4) and zero reserved (4). A nonzero watchdog tick excludes
+success regardless of the derived status. Only reaped direct children
+reach the oracle. Unresolved custody requires manual cleanup.
+
+Admission simulations now substitute filesystem observations underneath
+the receipt reader. They cover altered permissions, identity, contents,
+environment and immutable state. The release switches stay closed.
+The check requires the exact paths, retained source hashes and portable
+build hashes. In separate offline replay, classification and permission
+to report a successful attempt are distinct. Keep timing violations,
+pending storage and unknown custody adverse even when expected. The
+packaged reader checks 32 store-delay histories, eight E/F histories,
+normal, delayed cancellation and four adverse scenarios. Only the fake
+cancel ingress schedule and synthetic harness timestamp are adapted for
+packaging. No live evidence is implied.

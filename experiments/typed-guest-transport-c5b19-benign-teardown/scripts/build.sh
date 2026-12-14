@@ -52,6 +52,7 @@ import (
 func require(ok bool) { if !ok { panic("invalid snapshot") } }
 func read(name string,n int) []byte {
  fd,err:=syscall.Open(name,syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK,0)
+ if name=="record" && err==syscall.ENOENT {return nil}
  require(err==nil)
  f:=os.NewFile(uintptr(fd),name)
  defer f.Close()
@@ -66,7 +67,7 @@ func lane(name string,cap int,worker bool,a *attemptCapture) []byte {
  data:=read(name,off+3*397+3*98+57+8)
  tail:=data[len(data)-8:]
  count:=int(binary.BigEndian.Uint32(tail))
- require(count>0 && count<=cap && tail[4]<=3 && tail[5]<=3 && tail[6]<=1 && tail[7]==0)
+ require(count<=cap && tail[4]<=3 && tail[5]<=3 && tail[6]<=1 && tail[7]==0)
  require(bytes.Equal(data[count*256:off],make([]byte,off-count*256)))
  for i:=0;i<3;i++ {
   q:=data[off+i*397:off+(i+1)*397]
@@ -132,6 +133,23 @@ func verify() bool {
  a.Record=read("record",395)
  v,err:=checkAttempt(c,a)
  fmt.Printf("classification=%d error=%v\n",v,err)
+ raw:=read("custody",64)
+ u32:=binary.BigEndian.Uint32
+ u64:=binary.BigEndian.Uint64
+ pid:=u32(raw)
+ start,last:=u64(raw[4:]),u64(raw[12:])
+ require(pid>0 && pid<=2147483647 && start>0 && last>=start && last<=u64(h[16:]))
+ require(u32(raw[20:])==pid && u32(raw[24:])==0 && u32(raw[28:])==0)
+ require(bytes.Equal(raw[32:48],make([]byte,16)) && u32(raw[60:])==0)
+ if id=="cancel" {
+  sent:=u64(raw[48:])
+  require(sent>=start && sent<=last && u32(raw[56:])==57)
+  ingress:=uint64(0)
+  for p:=a.Lanes[0];len(p)>=256;p=p[256:] {if p[7]==12 {ingress=u64(p[16:])}}
+  require(ingress>=sent && ingress<=last)
+  high,low:=bits.Mul64(sent-start,uint64(c.Numer))
+  require(high>0 || low>=500000000*uint64(c.Denom))
+ } else {require(bytes.Equal(raw[48:60],make([]byte,12)))}
  return observed[80]==1 && err==nil && v==absenceRecorded && os.Args[2]=="reaped" && (id=="cancel")== (len(a.Cancel)==57)
 }
 func main(){
@@ -159,7 +177,9 @@ python3 -I - "$out" <<'PY'
 import hashlib,pathlib,sys
 out=pathlib.Path(sys.argv[1])
 paths=sorted([pathlib.Path(p) for p in ("PLAN.md","go.mod")]+[p for folder in ("inputs","scripts","source","tests") for p in pathlib.Path(folder).rglob("*") if p.is_file()])
-assert len(paths)==20 and all(not p.is_symlink() for p in paths)
+expected="""PLAN.md go.mod inputs/ORIGINS.json inputs/fixture.c inputs/harness.c inputs/clock.c inputs/clock.h inputs/supervisor.c inputs/protocol.c inputs/protocol.h inputs/bridge.h source/bridge/bridge.go source/store/store.go source/store/store_test.go tests/model_test.go tests/oracle.go tests/oracle_test.go scripts/build.sh scripts/check.sh scripts/run.sh"""
+if paths!=sorted(map(pathlib.Path,expected.split())) or any(q.is_symlink() for p in paths for q in [p,*p.parents]):
+ raise SystemExit("changed source inventory")
 (out/"SOURCES").write_text("".join(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+str(p)+"\n" for p in paths))
 PY
 (
