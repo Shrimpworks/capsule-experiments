@@ -45,10 +45,12 @@ native() {
 }
 native ''
 # Link the same runtime explicitly without clang's sibling search path.
-native .asan -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-link-runtime "-Wl,-rpath,$rt" "$lib"
+native .asan -DC519_INSTRUMENTED -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-link-runtime "-Wl,-rpath,$rt" "$lib"
 for image in fixture supervisor harness; do
   paths=$(otool -l "$out/$image.asan" | awk '/cmd LC_RPATH/{getline;getline;print $2}')
   [ "$paths" = "$rt" ]
+  nm -g "$out/$image.asan" | grep -E ' T ___asan_default_options$' >/dev/null
+  nm -g "$out/$image.asan" | grep -E ' T ___ubsan_default_options$' >/dev/null
   otool -L "$out/$image.asan" | grep -F '@rpath/libclang_rt.asan_osx_dynamic.dylib ' >/dev/null
 done
 sed 's/^package oracle$/package main/' tests/oracle.go >"$out/oracle.go"
@@ -57,6 +59,7 @@ package main
 import (
  "bytes"
  "encoding/binary"
+ "crypto/sha256"
  "fmt"
  "io"
  "math/bits"
@@ -135,7 +138,9 @@ func verify() bool {
     c.Fault=storeFault{k,s-'A'+1,ms}
   }
  }
- fd,err:=syscall.Open("attempt",syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW,0)
+ location:="attempt"
+ if os.Args[2]=="reaped" || synthetic {location="snapshot"}
+ fd,err:=syscall.Open(location,syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW,0)
  require(err==nil)
  defer syscall.Close(fd)
  var directory,anchor syscall.Stat_t
@@ -166,7 +171,9 @@ func verify() bool {
  a.Record=read("record",395)
  v,err:=checkAttempt(c,a)
  // Synthetic adverse cases assert the classification independently of admission.
- if synthetic && os.Args[2]=="manual" {fmt.Printf("classification=%d error=%v\n",v,err);return false}
+ if synthetic && os.Args[2]=="classify" {fmt.Printf("classification=%d error=%v\n",v,err);return false}
+ digest:=sha256.Sum256(a.Record)
+ require(len(a.Record)==395 && bytes.Equal(digest[:],read("record.digest",32)))
  raw:=read("custody",64)
  pid:=u32(raw)
  start,last:=u64(raw[4:]),u64(raw[12:])
@@ -175,6 +182,14 @@ func verify() bool {
  before,endpoint,shutdown,eof:=u64(origin[16:]),u64(proof[24:]),u64(proof[32:]),u64(proof[40:])
  require(before>0 && before<=start && before<=endpoint && endpoint==u64(a.Lanes[0][16:]))
  require(endpoint<=shutdown && shutdown<=eof && eof<=last && c.Numer>0 && c.Denom>0)
+ // The terminal request write result must follow absence and precede
+ // closing the request endpoint. A reply may still arrive during drain.
+ absent,terminal:=uint64(0),uint64(0)
+ for p:=a.Lanes[0];len(p)>=256;p=p[256:] {
+  if p[7]==25 {absent=u64(p[16:])}
+  if absent!=0 && p[7]==4 {terminal=u64(p[16:])}
+ }
+ require(absent>=endpoint && terminal>=absent && shutdown>=terminal)
  hi,lo:=bits.Mul64(eof-shutdown,uint64(c.Numer))
  require(hi==0 && lo<=2000000000*uint64(c.Denom))
  for _,p:=range a.Lanes[:2] {
@@ -256,6 +271,8 @@ PY
    otool -L "$file" >"$file.libs"
    nm -m "$file" >"$file.symbols"
    nm -u "$file" >"$file.imports"
+   # Include dyld indirect symbols even when nm omits Go trampolines.
+   otool -Iv "$file" >"$file.indirect"
  done
  go version -m oracle >oracle.modules
  go version -m oracle.asan >oracle.asan.modules

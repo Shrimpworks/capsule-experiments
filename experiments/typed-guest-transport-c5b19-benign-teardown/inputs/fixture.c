@@ -5,6 +5,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
+
+// Keep sanitizer findings, including raw PCs, for offline symbolization.
+// A diagnostic must not ask an external helper to resolve names.
+#if defined(C519_INSTRUMENTED)
+__attribute__((no_sanitize("address","undefined"),visibility("default"),used))
+const char *__asan_default_options(void) { return "symbolize=0"; }
+__attribute__((no_sanitize("address","undefined"),visibility("default"),used))
+const char *__ubsan_default_options(void) { return "symbolize=0"; }
+#endif
+
 #ifdef C519_TEST
 #include <assert.h>
 static int fault,armed,reads;

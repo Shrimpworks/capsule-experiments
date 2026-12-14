@@ -2341,3 +2341,35 @@ directory under exclusive ownership. Never traverse recursively. A candidate
 file, missing evidence, mismatched identity, unresolved custody, timeout,
 containment or any failure requires preservation and manual reconciliation.
 No automatic cleanup or live procedure was exercised.
+
+## Second Gate 4 review and corrections
+
+GPT-6.2 Sol High marked c34722a BLOCKED. The follow-up supersedes
+the earlier owner-only cleanup procedure and the active directory name
+for a successful run. Gate 4 remains BLOCKED for live admission.
+
+- A simulated in-range shutdown at the endpoint was accepted before the
+  correction. For successful evidence the verifier now checks the exact
+  absence and terminal write result before shutdown, then the EOF tick
+  before the final harness observation. Adverse synthetic classification
+  is separate from the custody-dependent decision.
+- Re-resolve the original absolute directory path and compare the named
+  directory with the working directory. Check the dyld-reported executable
+  path against the selected inode. This does not authenticate the initial
+  load. A separately established exclusive deployment remains mandatory.
+- The harness requires a successful supervised exit, raw wait corroboration,
+  no watchdog action and the bounded worker shutdown required by Supervisor
+  success. It snapshots and hashes the 395-byte record, refuses a remaining
+  candidate and verifies the directory. Only then may it retire the active
+  attempt via a no-overwrite rename to snapshot under the same private root.
+  This preserves the exact inode and all evidence for the verifier, which
+  compares the record digest and directory handle. It never creates a second
+  run directory. Failed or uncertain cases remain for manual reconciliation.
+  A failure after retirement preserves snapshot. Later evidence disposal
+  stays with the owner. No automatic recursive deletion or verifier cleanup.
+- Both sanitizer reporting hooks request raw addresses for offline
+  symbolization. Verify both exports and the sole pinned runtime search
+  directory. The library's own pre-main initialization, interposition,
+  and potential subprocess paths still require independent review.
+  Include indirect imports from otool -Iv alongside nm, especially for Go.
+  Neither the linked-waiter premise nor owner authorization is enabled.

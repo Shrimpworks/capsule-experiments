@@ -66,7 +66,7 @@ python3 -I - "$out" "$build" <<'PY'
 import re
 import subprocess,sys,pathlib
 out=pathlib.Path(sys.argv[1])
-root=out/'attempt'
+root=out/'snapshot'
 root.mkdir()
 import os
 anchor=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
@@ -121,12 +121,20 @@ for path in sorted((out/'traces').iterdir()):
  (root/'custody').write_bytes(custody)
  observed=case.encode().ljust(16,b'\0')+bytes([44])+bytes(31)+bytes([55])+bytes(31)+bytes([1])
  (root/'observed').write_bytes(observed)
- probe=subprocess.run([out/'replay',case,'manual'],stdin=anchor,cwd=out,timeout=12,capture_output=True)
+ probe=subprocess.run([out/'replay',case,'classify'],stdin=anchor,cwd=out,timeout=12,capture_output=True)
  assert probe.returncode==1 and ('classification='+want+' ').encode() in probe.stdout,(name,case,want,probe.stdout,probe.stderr)
  classified+=1
- if name not in ('normal','cancel'):continue
+ if name not in ('normal','cancel'):
+  replay(case,'manual',False)
+  continue
  positive+=1
+ import hashlib
+ (root/'record.digest').write_bytes(hashlib.sha256(blocks[4]).digest())
  replay(case,'reaped',True)
+ # An in-range shutdown that precedes absence must still be rejected.
+ (root/'supervision').write_bytes(proof[:32]+proof[24:32]+proof[40:])
+ replay(case,'reaped',False)
+ (root/'supervision').write_bytes(proof)
  replay(case,'reaped',False,wrong)
  for offset in (0,4,12,20,21,22,23,24,32,40):
   bad=bytearray(proof)
@@ -146,7 +154,7 @@ for path in sorted((out/'traces').iterdir()):
  (root/'observed').write_bytes(observed)
  replay(case,'manual',False)
  replay('cancel' if case=='normal' else 'normal','reaped',False)
- for name in ['control','worker','harness','record','observed','custody','origin','supervision']:
+ for name in ['control','worker','harness','record','observed','custody','origin','supervision','record.digest']:
   f=root/name
   b=f.read_bytes()
   f.write_bytes(bytes([b[0]^1])+b[1:])
@@ -163,5 +171,5 @@ for suffix in ('','.asan'):
  for name in ['fixture','supervisor']:
   digest=hashlib.sha256((pathlib.Path(sys.argv[2])/(name+suffix)).read_bytes()).digest()
   assert 'var '+name+'=[32]byte{'+','.join(map(str,digest))+'}' in expected
-print("PASSED packaged synthetic oracle and damaged snapshots")
+print("PASSED 46 packaged classifications, custody and damaged snapshots")
 PY

@@ -1,8 +1,19 @@
 // Offline candidate. Gate 3 closes both entry points independently of caller input.
+#define _DARWIN_C_SOURCE
 #include "clock.h"
 #include "protocol.h"
 #include <assert.h>
 #include <errno.h>
+
+// Keep sanitizer findings, including raw PCs, for offline symbolization.
+// A diagnostic must not ask an external helper to resolve names.
+#if defined(C519_INSTRUMENTED)
+__attribute__((no_sanitize("address","undefined"),visibility("default"),used))
+const char *__asan_default_options(void) { return "symbolize=0"; }
+__attribute__((no_sanitize("address","undefined"),visibility("default"),used))
+const char *__ubsan_default_options(void) { return "symbolize=0"; }
+#endif
+
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -162,6 +173,19 @@ static bool host_matches(void) {
 #else
 static bool host_matches(void) { return admission_fault!=10; }
 #endif
+static bool root_unchanged(const Inventory *inv) {
+#ifdef C519_TEST
+    return inv->path[0] && admission_fault!=11;
+#else
+    struct stat held,named;
+    char current[sizeof inv->path];
+    return getcwd(current,sizeof current) && !strcmp(current,inv->path) &&
+        !stat(".",&held) && same(&held,&inv->root) &&
+        !lstat(inv->path,&named) && same(&held,&named) &&
+        S_ISDIR(named.st_mode) && named.st_uid==geteuid() &&
+        (named.st_mode&07777)==0700;
+#endif
+}
 static bool inspect_receipt(Inventory *inv,const char *id,char **env) {
     if (!host_matches()) return false;
     const char *names[]={"fixture","supervisor","harness","oracle"};
@@ -178,20 +202,39 @@ static bool inspect_receipt(Inventory *inv,const char *id,char **env) {
     if (auth<3 || fstat(auth,&s) || s.st_uid!=geteuid() || s.st_nlink!=1 ||
         !S_ISREG(s.st_mode) || (s.st_mode&07777)!=0400 || !(s.st_flags&UF_IMMUTABLE) ||
         s.st_size!=32 || read(auth,receipt,sizeof receipt)!=32 || close(auth)) return false;
-    return matches(inv,id,env,receipt,32);
+    return root_unchanged(inv) && matches(inv,id,env,receipt,32);
 }
+#ifndef C519_TEST
+#include <mach-o/dyld.h>
+static bool self_path_matches(const Inventory *inv) {
+    char path[1024];
+    uint32_t size=sizeof path;
+    struct stat s;
+#ifdef C519_SUPERVISOR
+    unsigned index=1;
+#else
+    unsigned index=2;
+#endif
+    return !_NSGetExecutablePath(path,&size) && !lstat(path,&s) &&
+           S_ISREG(s.st_mode) && same(&s,&inv->files[index]);
+}
+#endif
 static bool attest(Inventory *inv,const char *id,char **env) {
     // Keep native launch closed even if a caller fabricates a local receipt.
     const bool gate4_released=false;
-    return inspect_receipt(inv,id,env) && gate4_released;
+    if (!inspect_receipt(inv,id,env)) return false;
+#ifndef C519_TEST
+    if (!self_path_matches(inv)) return false;
+#endif
+    return gate4_released;
 }
 #ifndef C519_TEST
 static bool unchanged(const Inventory *inv,const char *name,unsigned index) {
     uint8_t hash[32];
-    struct stat s,root;
-    return host_matches() && !stat(".",&root) && same(&root,&inv->root) &&
+    struct stat s;
+    return host_matches() && root_unchanged(inv) &&
         image(name,hash,&s) && same(&s,&inv->files[index]) &&
-        !memcmp(hash,inv->digest[index],32);
+        !memcmp(hash,inv->digest[index],32) && root_unchanged(inv);
 }
 #ifdef C519_SUPERVISOR
 static const Inventory *deployment;
@@ -273,6 +316,33 @@ static void number(uint8_t *p,uint64_t n,int width) {
 }
 // Raw direct-child observations. Never interpreted as fixture evidence.
 static uint8_t custody[64];
+// Retire only a successful, snapshotted attempt. Keep the same directory
+// inode for the read-only verifier, with no recursive deletion or overwrite.
+static bool ready_to_retire(bool clean,bool reaped,bool snapshot,bool same_dir,bool vacant) {
+    return clean && reaped && snapshot && same_dir && vacant;
+}
+#ifndef C519_TEST
+static bool retire_attempt(int dir,const struct stat *run,const Inventory *inv) {
+    struct stat st,cur;
+    uint8_t record[396],digest[32];
+    int fd=openat(dir,"record",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd<3 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid!=geteuid() ||
+        st.st_nlink!=1 || (st.st_mode&07777)!=0600 || st.st_size!=395 ||
+        read(fd,record,sizeof record)!=395 || close(fd)) return false;
+    if (!CC_SHA256(record,395,digest)) return false;
+    fd=create_file(dir,"record.digest");
+    if (fd<3 || write(fd,digest,32)!=32 || fsync(fd) || close(fd)) return false;
+    if (fstatat(dir,"candidate",&cur,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT ||
+        fstatat(dir,"record",&cur,AT_SYMLINK_NOFOLLOW) || !same(&cur,&st)) return false;
+    bool identity=root_unchanged(inv) && !lstat("attempt",&cur) && same(run,&cur);
+    bool vacant=lstat("snapshot",&cur)<0 && errno==ENOENT;
+    if (!ready_to_retire(custody[32]==0 && !memcmp(custody+32,(uint8_t[16]){0},16),
+                         !memcmp(custody,custody+20,4) && !memcmp(custody+24,(uint8_t[8]){0},8),
+                         true,identity,vacant)) return false;
+    if (renameatx_np(AT_FDCWD,"attempt",AT_FDCWD,"snapshot",RENAME_EXCL)) return false;
+    return !lstat("snapshot",&cur) && same(&cur,run) && root_unchanged(inv);
+}
+#endif
 static bool release_sources(int copies[4],int reader) {
     bool ok=close(reader)==0;
     for (int i=0;i<4;i++) if (close(copies[i])) ok=false;
@@ -339,6 +409,8 @@ int main(void) {
     assert(!select_case("2-E-0",&c) && !select_case("normal/",&c));
     Inventory inv={.path="/synthetic"};
     char *env[]={NULL},*dirty[]={"x",NULL};
+    for (int i=0;i<32;i++)
+        assert(ready_to_retire(i&1,i&2,i&4,i&8,i&16)==(i==31));
     int copies[]={10,11,12,13};
     assert(release_sources(copies,7) && closed_fds==0x3c80);
     Inventory measured={0};
@@ -347,7 +419,7 @@ int main(void) {
     assert(inspect_receipt(&measured,"normal",env));
     assert(!attest(&measured,"normal",env));
     assert(!inspect_receipt(&measured,"normal",dirty));
-    for (admission_fault=1;admission_fault<=10;admission_fault++) {
+    for (admission_fault=1;admission_fault<=11;admission_fault++) {
         assert(!inspect_receipt(&measured,"normal",env));
         assert(!attest(&measured,"normal",env));
     }
@@ -391,7 +463,8 @@ int main(int argc,char **argv,char **env) {
     if (argc!=2 || !select_case(argv[1],&test) || !attest(&inv,argv[1],env) ||
         !exclusive() || !continuous_init(&clock)) return 1;
     umask(077);
-    if (mkdir("attempt",0700)) return 1;
+    struct stat prior;
+    if (!lstat("snapshot",&prior) || errno!=ENOENT || mkdir("attempt",0700)) return 1;
     int dir=open("attempt",O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     struct stat run,check;
     if (!private_dir(dir,&run) || lstat("attempt",&check) || !same(&run,&check)) return 1;
@@ -454,6 +527,8 @@ int main(int argc,char **argv,char **env) {
     if (write(log,slot,256)!=256 || close(log) ||
         dprintf(meta,"%d %llu %d\n",child,(unsigned long long)start,ok)<0 || close(meta)) ok=false;
     if (!unchanged(&inv,"oracle",3) || lstat("attempt",&check) || !same(&run,&check)) return 1;
+    if (ok && !retire_attempt(dir,&run,&inv)) ok=false;
+    if (!unchanged(&inv,"oracle",3)) return 1;
     char *verify[]={"oracle",argv[1],ok?"reaped":"manual",NULL};
     // Preserve only the original read-only directory handle as verifier stdin.
     if (dup2(dir,STDIN_FILENO)!=STDIN_FILENO) return 1;
