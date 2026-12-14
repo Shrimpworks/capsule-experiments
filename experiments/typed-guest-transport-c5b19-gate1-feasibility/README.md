@@ -76,3 +76,27 @@ Preserve the current runtime pending evidence of a concrete competing
 path. Protected publication alone leaves the lock entry, retained handles,
 peer exclusion, stale access, one-use state and signal behavior unresolved.
 Neither a passing model nor lack of a direct second waiter admits a run.
+
+## Gate 1 prospective corrections
+
+Run `python3 -I handoff.py` to reproduce the two discrepancies, then
+`python3 -I corrected_handoff.py` on the same profile. The latter applies
+two changes to extracted functions in memory. No frozen source is edited.
+It compiles only a fake-close C driver and an isolated Go directory test.
+
+- All 128 success/failure masks for seven close calls run against both
+  synthetic reap outcomes. Require one visit per descriptor, an unconditional
+  reap and no clean result after any error. The stub tests the ordering
+  requirement, not the actual Supervisor or watchdog.
+- The corrected predicate accepts the original ten placeholders plus a
+  bound empty regular owner file. Reject a missing or replaced entry,
+  mismatched device, symlink, extra link, wrong mode, nonempty file,
+  leftover candidate, hidden extra or mixed image. Restoration passes.
+  The read-only anchor supplies the expected identity in this test. The
+  real binding, complete file validation and continuous protection remain
+  separate obligations. A restored name cannot establish uninterrupted
+  custody. The owner entry alone proves neither locking nor shutdown.
+
+**PASSED** for these design checks. **BLOCKED** for implementation
+admission and live use. The original handoff remains deliberately
+reproducible at the pinned revision.
