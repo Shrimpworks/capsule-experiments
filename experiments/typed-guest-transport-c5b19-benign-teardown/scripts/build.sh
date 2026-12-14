@@ -165,14 +165,18 @@ python3 -I - "$out" <<'PY'
 from pathlib import Path
 import sys,hashlib
 out=Path(sys.argv[1])
-with (out/'fixed.go').open('a') as f:
- for name in ['fixture','supervisor']:
-  digest=hashlib.sha256((out/name).read_bytes()).digest()
-  print('var '+name+'=[32]byte{'+','.join(map(str,digest))+'}',file=f)
+base=(out/'fixed.go').read_text()
+for suffix in ('','.asan'):
+ with (out/('fixed'+suffix+'.go')).open('w') as f:
+  f.write(base)
+  for name in ['fixture','supervisor']:
+   digest=hashlib.sha256((out/(name+suffix)).read_bytes()).digest()
+   print('var '+name+'=[32]byte{'+','.join(map(str,digest))+'}',file=f)
 PY
 set -- "$out/oracle.go" "$out/fixed.go" "$out/main.go"
 CGO_ENABLED=0 go list -deps -json "$@" >"$out/oracle-deps"
 CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle" "$@"
+CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle.asan" "$out/oracle.go" "$out/fixed.asan.go" "$out/main.go"
 python3 -I - "$out" <<'PY'
 import hashlib,pathlib,sys
 out=pathlib.Path(sys.argv[1])
@@ -191,6 +195,7 @@ PY
    nm -u "$file" >"$file.imports"
  done
  go version -m oracle >oracle.modules
+ go version -m oracle.asan >oracle.asan.modules
  shasum -a 256 * >SHA256SUMS
  shasum -a 256 -c SHA256SUMS >/dev/null
 )

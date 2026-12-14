@@ -85,7 +85,9 @@ static ssize_t mock_read(int fd,void *buf,size_t len) {
     return 32;
 }
 #define open mock_open
-#define close(fd) ((void)(fd),0)
+static unsigned closed_fds;
+static int mock_close(int fd) {assert(fd>=3 && fd<32);closed_fds|=1U<<fd;return 0;}
+#define close mock_close
 #define fstat mock_stat
 #define lstat mock_lookup
 #define read mock_read
@@ -218,6 +220,11 @@ static void number(uint8_t *p,uint64_t n,int width) {
 }
 // Raw direct-child observations. Never interpreted as fixture evidence.
 static uint8_t custody[64];
+static bool release_sources(int copies[4],int reader) {
+    bool ok=close(reader)==0;
+    for (int i=0;i<4;i++) if (close(copies[i])) ok=false;
+    return ok;
+}
 static bool reap(pid_t child, Clock *clock,uint64_t start,bool *contained,int writer,bool cancel) {
     Custody c={child,false};
     memset(custody,0,sizeof custody);
@@ -273,6 +280,8 @@ int main(void) {
     assert(!select_case("2-E-0",&c) && !select_case("normal/",&c));
     Inventory inv={.path="/synthetic"};
     char *env[]={NULL},*dirty[]={"x",NULL};
+    int copies[]={10,11,12,13};
+    assert(release_sources(copies,7) && closed_fds==0x3c80);
     Inventory measured={0};
     assert(!inspect_receipt(&measured,"normal",env));
     assert(inventory_digest(&measured,"normal",decision_bytes));
@@ -330,6 +339,7 @@ int main(int argc,char **argv,char **env) {
     int control=create_file(dir,"control"),worker=create_file(dir,"worker");
     int log=create_file(dir,"harness"),meta=create_file(dir,"inventory"),pipefd[2];
     if (control<3 || worker<3 || log<3 || meta<3 || pipe(pipefd) ||
+        fcntl(pipefd[0],F_SETFD,FD_CLOEXEC) || fcntl(pipefd[1],F_SETFD,FD_CLOEXEC) ||
         fcntl(pipefd[1],F_SETNOSIGPIPE,1) ||
         dprintf(meta,"%s/attempt\n%llu %llu\n%s\n",inv.path,(unsigned long long)run.st_dev,
                 (unsigned long long)run.st_ino,argv[1])<0) return 1;
@@ -339,18 +349,19 @@ int main(int argc,char **argv,char **env) {
         posix_spawn_file_actions_init(&acts)) return 1;
     for (int i=0;i<3;i++)
         if (posix_spawn_file_actions_addopen(&acts,i,"/dev/null",O_RDWR,0)) return 1;
-    int source[]={dir,control,worker,pipefd[0]};
+    int source[]={dir,control,worker,pipefd[0]},copies[4];
     for (int i=0;i<4;i++) {
-        int fd=fcntl(source[i],F_DUPFD_CLOEXEC,10);
+        int fd=copies[i]=fcntl(source[i],F_DUPFD_CLOEXEC,10);
         if (fd<10 || posix_spawn_file_actions_adddup2(&acts,fd,i+3)) return 1;
     }
     char *args[]={"supervisor",argv[1],NULL},*empty[]={NULL};
     pid_t child;
     if (posix_spawn(&child,"./supervisor",&acts,&attr,args,empty) || child<=0) return 1;
     uint64_t start=continuous_tick();
-    close(pipefd[0]);
-    bool ok=sample_tick(&clock,start),contained=false;
+    bool ok=release_sources(copies,pipefd[0]),contained=false;
+    if (!sample_tick(&clock,start)) ok=false;
     ok=reap(child,&clock,start,&contained,pipefd[1],test.cancel) && ok;
+    if (close(pipefd[1])) ok=false;
     int report=create_file(dir,"custody");
     if (report<0 || write(report,custody,sizeof custody)!=sizeof custody ||
         fsync(report) || close(report)) ok=false;

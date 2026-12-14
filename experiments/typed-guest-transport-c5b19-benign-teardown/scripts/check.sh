@@ -54,7 +54,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$out/replay" "$out/main.go"
 # arrival in a private simulation to match the harness delivery schedule.
 sed 's/if (scenario("startTie")) sim.cancel_at=sim.now;/if (scenario("cancel")) sim.cancel_at=12000001;/' inputs/supervisor.c >"$out/delayed.c"
 clang -std=c11 -Wall -Wextra -Werror -DC519_SIM -Iinputs "$out/delayed.c" inputs/clock.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/delayed"
-python3 -I - "$out" <<'PY'
+python3 -I - "$out" "$build" <<'PY'
 import re
 import subprocess,sys,pathlib
 out=pathlib.Path(sys.argv[1])
@@ -123,5 +123,11 @@ for path in sorted((out/'traces').iterdir()):
   replay(case,'reaped',False)
   f.write_bytes(b)
 assert positive==2 and classified==46,(positive,classified)
+for suffix in ('','.asan'):
+ expected=(pathlib.Path(sys.argv[2])/('fixed'+suffix+'.go')).read_text()
+ import hashlib
+ for name in ['fixture','supervisor']:
+  digest=hashlib.sha256((pathlib.Path(sys.argv[2])/(name+suffix)).read_bytes()).digest()
+  assert 'var '+name+'=[32]byte{'+','.join(map(str,digest))+'}' in expected
 print("PASSED packaged synthetic oracle and damaged snapshots")
 PY

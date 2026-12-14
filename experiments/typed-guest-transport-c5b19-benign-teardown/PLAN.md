@@ -2267,3 +2267,23 @@ packaged reader checks 32 store-delay histories, eight E/F histories,
 normal, delayed cancellation and four adverse scenarios. Only the fake
 cancel ingress schedule and synthetic harness timestamp are adapted for
 packaging. No live evidence is implied.
+
+## D4 final round and local corrections
+
+The third round used two fresh independent reviewers at d39a50b.
+GPT-6.1 Sol High returned PASSED for the offline source scope. GPT-6.3
+Astra High returned BLOCKED. Both findings are addressed in this follow-up.
+
+- The harness marks both cancellation endpoints close-on-exec, closes
+  all four duplicated spawn sources and the original reader after spawn,
+  and closes the writer after supervision. Simulated cleanup checks the
+  exact set. A close error prevents success.
+- The build supplies a second read-only verifier pinned to the sanitizer
+  fixture and Supervisor. The check recomputes both pairs of digests.
+  Keep matching sets together in separate roots with canonical deployment
+  names. The verifier itself is ordinary Go in both sets.
+
+D4 independent acceptance remains BLOCKED. The three-round limit is
+reached. No reviewer has approved these final edits. A bounded check of
+descriptor closure and paired verifier hashes is the outstanding decision.
+No migration of these bytes to product packages or permission to run.
