@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-export GOTOOLCHAIN=go1.25.13 GOPROXY=off GOWORK=off GOENV=off GOFLAGS=
+export ZERO_AR_DATE=1 GOTOOLCHAIN=go1.25.13 GOPROXY=off GOWORK=off GOENV=off GOFLAGS=
 [ "$#" = 0 ]
 [ "$(sw_vers -productVersion)" = 26.6.2 ]
 [ "$(sw_vers -buildVersion)" = 25G83 ]
@@ -25,14 +25,14 @@ def array(data): return '{'+','.join(map(str,data))+'}'
 (out/'fixed.go').write_text('package main\nvar fixed=[240]byte'+array(raw[8:248])+'\n')
 PY
 go list -deps -json -tags c519archive ./source/bridge >"$out/bridge-deps"
-go build -trimpath -buildvcs=false -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge
+go build -ldflags=-buildid= -trimpath -buildvcs=false -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge
 compile() { clang -std=c11 -Wall -Wextra -Werror -I"$out" "$@"; }
 native() {
   suffix=$1
   shift
   compile "$@" inputs/fixture.c -o "$out/fixture$suffix"
   compile "$@" inputs/harness.c inputs/clock.c -o "$out/harness$suffix"
-  compile "$@" -DC519_SUPERVISOR inputs/harness.c inputs/clock.c inputs/protocol.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/supervisor$suffix"
+  compile "$@" -Wl,-S -DC519_SUPERVISOR inputs/harness.c inputs/clock.c inputs/protocol.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/supervisor$suffix"
 }
 native ''
 native .asan -fsanitize=address,undefined -fno-omit-frame-pointer
@@ -44,6 +44,7 @@ import (
  "encoding/binary"
  "fmt"
  "io"
+ "math/bits"
  "os"
  "syscall"
  "time"
@@ -81,33 +82,57 @@ func lane(name string,cap int,worker bool,a *attemptCapture) []byte {
  if tail[6]==1 {require(!worker);a.Cancel=cancel} else {require(bytes.Equal(cancel,make([]byte,57)))}
  return data[:count*256]
 }
+func stall(raw []byte,edge byte,ms uint64,n,d uint32) bool {
+ var start,end uint64
+ for len(raw)>=256 {
+  kind:=binary.BigEndian.Uint16(raw[6:])
+  tick:=binary.BigEndian.Uint64(raw[16:])
+  if edge=='E' && kind==8 && binary.BigEndian.Uint64(raw[88:])==2 || edge=='F' && kind==13 {start=tick}
+  if start!=0 && (edge=='E' && kind==2 || edge=='F' && kind==14) {end=tick;break}
+  raw=raw[256:]
+ }
+ if start==0 || end<start || n==0 || d==0 {return false}
+ hi,lo:=bits.Mul64(end-start,uint64(n))
+ x,y:=bits.Mul64(ms*1000000,uint64(d))
+ return hi>x || hi==x && lo>=y
+}
 func verify() bool {
  require(len(os.Args)==3)
  id:=os.Args[1]
  c:=attemptContext{ExclusiveWaiter:true,DefaultDisposition:true,Fixture:fixture,Supervisor:supervisor}
  require(binary.Read(bytes.NewReader(fixed[:]),binary.BigEndian,&c.Bindings)==nil)
+ var edge byte
+ var delay uint64
  if id!="normal" && id!="cancel" {
   var k,s byte
   var ms uint64
   n,err:=fmt.Sscanf(id,"%d-%c-%d",&k,&s,&ms)
   require(n==3 && err==nil && id==fmt.Sprintf("%d-%c-%d",k,s,ms))
-  if s=='E'||s=='F' {require(k==0 && (ms==0||ms==800||ms==1200||ms==1600))} else {
+  if s=='E'||s=='F' {edge=s;delay=ms;require(k==0 && (ms==0||ms==800||ms==1200||ms==1600))} else {
     require(s>='A' && s<='D' && k!=0)
     c.Fault=storeFault{k,s-'A'+1,ms}
   }
  }
- require(syscall.Chdir("attempt")==nil)
- a:=attemptCapture{Fixture:fixture,Supervisor:supervisor}
+ fd,err:=syscall.Open("attempt",syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW,0)
+ require(err==nil && syscall.Fchdir(fd)==nil)
+ defer syscall.Close(fd)
+ observed:=read("observed",81)
+ var name [16]byte
+ require(len(id)<=16)
+ copy(name[:],id)
+ require(bytes.Equal(name[:],observed[:16]) && observed[80]<=1)
+ a:=attemptCapture{Fixture:[32]byte(observed[16:48]),Supervisor:[32]byte(observed[48:80])}
  a.Lanes[0]=lane("control",32768,false,&a)
  a.Lanes[1]=lane("worker",1024,true,&a)
  h:=read("harness",256)
  a.Lanes[2]=h
  c.Numer=binary.BigEndian.Uint32(h[32:])
  c.Denom=binary.BigEndian.Uint32(h[36:])
+ if edge!=0 { require(stall(a.Lanes[0],edge,delay,c.Numer,c.Denom)) }
  a.Record=read("record",395)
  v,err:=checkAttempt(c,a)
  fmt.Printf("classification=%d error=%v\n",v,err)
- return err==nil && v==absenceRecorded && os.Args[2]=="reaped" && (id=="cancel")== (len(a.Cancel)==57)
+ return observed[80]==1 && err==nil && v==absenceRecorded && os.Args[2]=="reaped" && (id=="cancel")== (len(a.Cancel)==57)
 }
 func main(){
  done:=make(chan bool,1)
@@ -129,7 +154,14 @@ with (out/'fixed.go').open('a') as f:
 PY
 set -- "$out/oracle.go" "$out/fixed.go" "$out/main.go"
 CGO_ENABLED=0 go list -deps -json "$@" >"$out/oracle-deps"
-CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$out/oracle" "$@"
+CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle" "$@"
+python3 -I - "$out" <<'PY'
+import hashlib,pathlib,sys
+out=pathlib.Path(sys.argv[1])
+paths=sorted([pathlib.Path(p) for p in ("PLAN.md","go.mod")]+[p for folder in ("inputs","scripts","source","tests") for p in pathlib.Path(folder).rglob("*") if p.is_file()])
+assert len(paths)==20 and all(not p.is_symlink() for p in paths)
+(out/"SOURCES").write_text("".join(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+str(p)+"\n" for p in paths))
+PY
 (
  cd "$out"
  for file in fixture harness supervisor oracle *.asan; do

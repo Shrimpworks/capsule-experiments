@@ -2216,3 +2216,30 @@ fresh disposable roots remains BLOCKED for Gate 5.
   exits, lost responses, frame errors and late scheduling in the synthetic
   D3 matrix. Retain the 14 restoration rejections and snapshot negatives.
   Native and sanitizer images are compile-only. No timing or admission claim.
+
+## D4 first review correction
+
+GPT-6.3 Astra High marked 7a78f3a BLOCKED. The revised build records
+source hashes in SOURCES, hashes the complete output in SHA256SUMS and
+retains the portable inventory in inputs/ORIGINS.json. Git binds PLAN and
+ORIGINS to avoid self-digests. Dependency JSON has local paths, so compare
+import lists separately. ZERO_AR_DATE, omitted Go build IDs and stripped
+linker debug paths remove observed image differences. Inspect all resulting
+symbols and dynamic libraries again at Gate 4.
+
+The harness now captures case and readback hashes separately from the
+oracle's compiled expectations. E/F delay checks use the actual control
+ticks. Cancellation is requested once after 500 ms from Supervisor spawn.
+Early delivery relative to preparation or missing ingress fails the run.
+Synthetic negatives include mislabeled stalls, changed and truncated
+snapshots, missing authorization and changed inventory. Fixture test builds
+replace effects around the same admission and read code. Harness tests
+simulate EINTR, a late wake, delayed cancellation and unresolved custody.
+
+The earlier zero pin description is superseded. A detached owner receipt
+reader checks a private immutable 32-byte decision against the case, root
+and four measured images under exclusive owner control. This local receipt
+is insufficient to grant authority. Native and script release switches
+are both hard closed. No provisioned receipt or live path is tested.
+Gate 4 must review the separate owner release process and any changed bytes
+before a first run. A failed or unresolved attempt preserves all evidence.
