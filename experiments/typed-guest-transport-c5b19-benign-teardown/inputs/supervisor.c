@@ -376,8 +376,8 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         sim.now++;
         sim.cancel_at=sim.now;
     }
-    if (scenario("prepCancel") && !sim.cancelled) sim.cancel_at=sim.now;
-    if (scenario("earlyCancel") && c->state.last==1 && !c->child && !sim.cancelled) {
+    if ((scenario("prepCancel") || scenario("prepTick")) && !sim.cancelled) sim.cancel_at=sim.now;
+    if ((scenario("earlyCancel") || scenario("preSpawnTick")) && c->state.last==1 && !c->child && !sim.cancelled) {
         sim.now++;
         sim.cancel_at=sim.now;
     }
@@ -451,6 +451,9 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         }
         c->action=tick(&c->tr);
         event(c,12,c->action);
+#ifdef C519_SIM
+        if (scenario("prepTick") || scenario("preSpawnTick")) sim.now++;
+#endif
         // Keep ties outside the accepted D1 grammar from producing a
         // successful local result, even with an earlier identity reply.
         if ((!c->state.active && c->applied && c->action<=c->applied) ||
@@ -534,7 +537,7 @@ static bool prepare(Loop *c) {
         if (!pump(c,1,false)) { c->broken=true; return false; }
         uint64_t now=tick(&c->tr);
         if (ingress(c)) {
-            be(event(c,19,c->action)+24,c->action,8);
+            be(event(c,19,tick(&c->tr))+24,c->action,8);
             c519_expire_preparation(&c->state);
             return false;
         }
@@ -584,7 +587,7 @@ static bool same_child(const Loop *c) {
 static bool create_child(Loop *c) {
     Trace *t=&c->tr;
     if (!pump(c,0,false)) { c->broken=true; return false; }
-    if (ingress(c)) { be(event(c,19,c->action)+24,c->action,8); return false; }
+    if (ingress(c)) { be(event(c,19,tick(t))+24,c->action,8); return false; }
 #ifdef C519_SIM
     if (scenario("expiry")) sim.now+=24000000;
     if (scenario("staleSpawn")) sim.now+=24000001;
@@ -632,13 +635,19 @@ static bool create_child(Loop *c) {
 }
 
 static void fatal_stop(Loop *c) {
+#ifdef C519_SIM
+    if (scenario("fatalTick")) sim.now++;
+#endif
     uint64_t service_at=tick(&c->tr);
     if (!c->action || service_at<c->action) c->action=service_at;
     if (c->started && c->wall<=service_at) {
         if (c->wall<c->action) c->action=c->wall;
-        c->late=service_at>c->wall;
+        c->late|=service_at>c->wall;
         be(event(c,17,service_at)+24,c->wall,8);
-    } else event(c,18,service_at);
+    } else {
+        if (!c->started) c->late|=elapsed(&c->tr.clock,c->endpoint,service_at,1000)>0;
+        event(c,18,service_at);
+    }
 }
 static void control_phase(Loop *c) {
     Trace *t=&c->tr;
@@ -666,7 +675,7 @@ static void control_phase(Loop *c) {
             return;
         }
         if (!c->started && elapsed(&t->clock,c->endpoint,now,1000)>=0) {
-            c->late=elapsed(&t->clock,c->endpoint,now,1000)>0;
+            // fatal_stop classifies lateness at actual service.
             fatal_stop(c);
             return;
         }
@@ -679,7 +688,7 @@ static void control_phase(Loop *c) {
             return;
         }
 #ifdef C519_SIM
-        if (scenario("setupAt")) sim.now=24000100;
+        if (scenario("setupAt") || scenario("fatalTick")) sim.now=24000100;
         if (scenario("setupAfter")) sim.now=24000101;
         if (scenario("tieAfter")) sim.now++;
 #endif
@@ -692,7 +701,7 @@ static void control_phase(Loop *c) {
         int setup=elapsed(&t->clock,c->endpoint,start,1000);
         if (!same_child(c) || c->broken || t->failed || !c->state.confirmed || c->state.active ||
             setup>=0 || !deadline(&t->clock,start,1000,&c->wall)) {
-            c->late=setup>0;
+            c->late|=setup>0;
             fatal_stop(c);
             return;
         }
@@ -1027,6 +1036,19 @@ int main(int argc,char **argv) {
     if (scenario("exactEOF")) assert(ok);
     if (scenario("badWall") || scenario("badSetup") || scenario("cancelAtWall") ||
         scenario("cancelAtSetup")) assert(!ok && sim.signals==1);
+    if (scenario("fatalTick")) assert(!ok && ctl.late && !sim.starts);
+    if (scenario("prepTick") || scenario("preSpawnTick")) {
+        assert(!ok && !sim.spawns && !ctl.tr.failed && sim.flushes==2);
+        unsigned found=0;
+        for (unsigned i=0;i<ctl.tr.count;i++) {
+            uint8_t *p=control_slots[i].v;
+            if (p[7]==19) {
+                assert(p[23]==ctl.action+1 && p[31]==ctl.action);
+                found++;
+            }
+        }
+        assert(found==1);
+    }
     if (scenario("badAfterWall")) assert(!ok && ctl.action==ctl.wall);
     if (scenario("applyTie") || scenario("startTie")) assert(!ok);
     if (scenario("cancelPartialEOF") || scenario("replyPartialEOF")) assert(!ok);

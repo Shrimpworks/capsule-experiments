@@ -2150,3 +2150,25 @@ Independent GPT-6.2 Sol High review returned `BLOCKED` at
 
 All 122 expected verdicts and 14 compiled mutation checks passed after these
 corrections. The D1/D2 implementation hashes remain unchanged.
+
+### D3 final paired review and corrections
+
+`BLOCKED` for independent acceptance. The third and final round consisted
+of two fresh reviewers at 18c99bddaf84f71a9a05dc9a1367b7365a4f2dfc.
+Both returned Not ready. Accept both distinct findings.
+
+- GPT-6.3 Astra High P1. At exact setup expiry a one-tick delay before
+  fatal service could produce a timely disposition. fatalTick reproduced
+  local success. The correction uses the actual kind 18 service sample and
+  preserves earlier lateness. The new case requires a timing violation.
+- GPT-6.3 Astra High and GPT-6.1 Sol High P2. Both identified backdated
+  preparation cancellation. Sol reproduced missing kind 19 independently.
+  prepTick and preSpawnTick reproduced loss of evidence or stale service
+  time. Kind 19 now records the current sample and retains the original
+  ingress action in its auxiliary field. Both tests require a one-tick
+  separation, intact trace, no creation and preparation refusal.
+
+The implementation task verified the correction against 125 histories
+and the 14 compiled mutations. The correction changes timing behavior and
+has no fresh independent verdict. The user-defined three rounds are
+exhausted. Keep D3 acceptance and D4 blocked pending owner disposition.
