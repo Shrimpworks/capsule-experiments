@@ -1901,3 +1901,91 @@ events. The tie alone cannot prove when cancellation became available.
 `TestAdmissionCancellationTie` also confirms the following tick remains valid.
 See `inputs/ORIGINS.json` under `d1_admission_correction` for the red and green
 outcomes and hashes. The project completion plan tracks independent acceptance.
+
+## D2 offline implementation
+
+IN_PROGRESS — TRENDING_GOOD pending independent acceptance. Base D1
+b69950dae787d73642bb345c6b5484babc5d51d7. The
+[Gate 3 exits](https://github.com/Shrimpworks/capsule-corp/blob/7e8007d6cafa8fd8c20ae53b9f9a9fdc1575a734/docs/C5B19_GATE3_COMPLETION_PLAN.md)
+bound the work. D3 transport and D4 packaging remain separate. No fixture,
+live store, child or service ran. No product admission.
+
+### Interfaces, locks and limits
+
+C owns big-endian encoding, canonical re-encoding, one pending control copy,
+exact reply application and cancellation, bounded assembly and a single
+whole-write check. Control must stop on any transport failure. Only D3 can
+establish custody, consume actual pipe readiness, stop and enforce deadlines.
+The worker entry receives a private received copy. It cannot clear control
+pending. D3 must supply the sole pre-enrolled storage thread, a pinned 0700
+directory descriptor with close-on-exec, a worker-local observation hook and
+the verified nonblocking control transport. No concurrent descriptor reuse
+or directory mutation is in scope. C records no control clock.
+
+The process-lifetime enrollment mutex admits one storage thread. Thread-local
+state scopes the call and preconfigured A–D fault. The worker calls only
+BridgeApply with fixed input/output. Go sync.Once installs the worker, whose
+TryLock refuses concurrent entry. Go copies, validates and orders publication.
+Worker-only C shims operate relative to the borrowed directory. The exclusive
+owner file and nonblocking flock remain held to process exit. Stale names
+refuse reuse. A failed operation leaves residue for harness review. The
+candidate is written once, synced, closed, renamed, then the directory is
+synced. The final sync failure returns indeterminate. A missing reply cannot
+establish settlement. Go has no lifecycle or control-descriptor interface.
+
+The ecosystem C5b19 exchange row selects platform APIs and narrow framing.
+Apple CommonCrypto and Go crypto/sha256 supply hashing. No new module,
+generated schema or general queue. The explicit c519archive build tag
+selects the bridge because standalone executable linking lacks C worker
+symbols. Always build, vet and link it separately as below. inputs/ORIGINS.json
+retains the Go import closure and mutation diagnostics. The Gate 3 owner must
+repeat correspondence and restoration on any pin change. Removing this
+experiment requires no product migration. Actual linked runtime, waiter and
+descriptor closure remain Gate 4 obligations.
+
+### Reproduce on Darwin arm64
+
+From this directory with Apple clang 21 and Go 1.25.13 installed, run
+
+```sh
+export GOTOOLCHAIN=go1.25.13 GOPROXY=off
+out="$(mktemp -d)"
+cat >"$out/check.py" <<'PY'
+import re,subprocess,itertools,sys
+data=bytes.fromhex(''.join(re.findall(r'^\s*"([0-9a-f]+)",',open('source/store/store_test.go').read(),re.M)))
+assert len(data)==3315,len(data)
+cases=list(itertools.product((2,3),range(1,5),(0,800,1200,1600),(0,)))+[(0,0,0,i) for i in range(8)]
+for case in cases:
+ subprocess.run([sys.argv[1],*map(str,case)],input=data,check=True)
+print(len(cases),'linked cases passed')
+PY
+set -e
+test -z "$(gofmt -l source)"
+go test -count=1 ./...
+go test -count=1 -race ./...
+go vet ./...
+go build ./...
+go vet -tags c519archive ./source/bridge
+go build -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge
+clang -std=c11 -Wall -Wextra -Werror -c inputs/protocol.c -o "$out/protocol.o"
+clang -std=c11 -Wall -Wextra -Werror -DC519_CHECK -Iinputs -include "$out/d2.h" inputs/protocol.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/d2-check"
+python3 "$out/check.py" "$out/d2-check"
+```
+
+The 16 fixture strings were exported in a temporary test using the unchanged
+D1 confirmedScript, tick increment, cancel, stop, write(3,1,true,1) and
+expect(absenceRecorded). Each row uses Request, recordFromRequest, WorkerSent
+and replyFromRequest outcomes 2 and 3. The last frame is the attempt's Cancel.
+The linked driver uses only simulated effects under C519_CHECK. It compares
+the actual C encoders and Go archive with these bytes across 32 delay cases,
+normal publication and seven preparation failures. It checks short, zero,
+error and excess writes, malformed frames, replay, and preparation expiry.
+Go tests separately model stalled operations, aliases, uncertainty and
+substitution. D1 remains the independent supplied-history verdict.
+
+Initial tests failed on missing Worker, Cancel and protocol.c. The late
+preparation test failed before the sticky expiry guard. All above checks
+then passed. Removing TryLock alone with the matching unlock initially
+escaped the nested-call test because closed was already true. A held-lock
+test now covers contention before snapshot. All seven selected weakened
+versions failed their named tests. No exhaustive mutation claim.
