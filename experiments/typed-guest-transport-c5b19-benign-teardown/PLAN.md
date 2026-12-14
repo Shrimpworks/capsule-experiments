@@ -2001,3 +2001,103 @@ a structurally distinct first runner can pass and neither may consume the
 original reply. Also refuse operation reuse, a jointly substituted terminal
 runner and absence, and missing confirmed prefix. The same weakened copy now
 fails at accepted==alternative. Restoring the guard passes all 40 linked cases.
+
+## D3 simulated control and trace replay
+
+IN_PROGRESS — TRENDING_GOOD pending independent review. This experiment
+uses the [D3 exits](https://github.com/Shrimpworks/capsule-corp/blob/2821ff8410a9c7a8875eac250ccebb1d826c6be6/docs/C5B19_GATE3_COMPLETION_PLAN.md)
+and D2 b470951d6f4d55f95d561547a4d8df5a2ae00af8. Recheck the D1/D2
+source hashes before reproduction. No fixture, live store, guest or installed
+service ran. The native objects are compile-only. No native entry program,
+run decision, scheduling guarantee, hardware durability or custody claim.
+
+### Source and authority inventory
+
+- The clock uses Darwin continuous ticks and a single frozen numer/denom,
+  copied to private lane clocks. A regressed sample poisons its lane. Checked
+  deadlines refuse a nonrepresentable anchor. The 96/84-bit products fit
+  unsigned 128 bits. Clock tests exercise three ratios, overflow, regression,
+  exact 1,000/1,200 ms and one tick on each side.
+- supervisor.c preconfigures worker pipes and the start gate, checks pipe
+  minima and configures nonblocking control ends. The separate harness must
+  supply a dedicated cancellation channel and protect its writer. D4 must
+  establish exclusive waiter, executable readback, directory identity, fixed
+  cwd, authorization and descriptor ownership before the private entry point.
+  The caller exits the single-attempt Supervisor on failure. No join or retry.
+- Only control creates the direct fixture, holds its positive PID, samples
+  deadlines, admits start, applies results, latches stop and calls waitpid or
+  signals the exact unreaped child. One zero-return probe precedes the latch.
+  No Go call, worker lock or filesystem serialization in native control during
+  custody. A failed or missing observation cannot establish absence.
+- One worker uses D2 enrollment, BridgeApply and the owner lock. A–C use the
+  pre-delay observer, D drops the response after recording its outcome.
+  E/F stall final control admission or token service. No second request before
+  settlement. Control serializes after absence before draining any remaining
+  reply. Separate lane files reserve the full slot region, three requests,
+  three replies, cancellation and an eight-byte count trailer. Worker evidence
+  flush precedes the delay. Harness serialization belongs to D4.
+- C519_SIM alone links the D2 in-memory test backend. A deterministic scheduler
+  steps the worker during simulated endpoint service with separate time and
+  reply availability. A stuck edge is a frozen prefix. Worker dispatch inside
+  simulated polling is excluded from native control. The synthetic harness
+  supplies kind 29. The test driver may inspect partial memory on failed
+  custody. Native control may not serialize it during custody.
+
+### Evidence
+
+The initial clock test failed to compile before the clock declarations.
+Empty replay failed before the producer existed. The first 59-case replay
+exposed a wrong expected verdict for a 1,200-ms E stall. Corrected to timing
+violation and covered both E and F at all four delays. Expanded negative
+tests exposed missing refusal of excess bytes. The reader now checks one
+extra byte. A pending write at the stop edge cannot release start.
+
+The D3 entry in inputs/ORIGINS.json retains source hashes, comparison drivers,
+case digests, sample raw captures and compiled mutation traces. The replay
+overlay is test-only. It invokes the unchanged D1 checkAttempt over supplied
+bytes. File names encode the scenario, operation, site, delay, blocked flag and
+expected D1 verdict. Each binary field has a u32 big-endian byte count. Order
+is three lanes, cancellation, visible record, then three sets of control request,
+worker receipt, worker send and control receipt. The driver also changes one
+generation and claims success on each structurally valid history. All such
+mutations must fail. The delayed-stop mutant produces a valid timing failure.
+The other thirteen targeted mutants produce invalid evidence. The diagnostics
+refer to temporary paths. Neither checksums nor self-generated traces
+authenticate their producer.
+
+### Offline reproduction
+
+Review the four test drivers in inputs/ORIGINS.json before extraction.
+Use the D2 toolchain on Darwin arm64. No native executable is linked here.
+
+```sh
+set -eu
+export GOTOOLCHAIN=go1.25.13 GOPROXY=off
+out=$(mktemp -d)
+export C519_TRACES="$out/traces"
+mkdir "$C519_TRACES"
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys,json
+out=Path(sys.argv[1])
+d=json.load(open('inputs/ORIGINS.json'))['d3']
+for name in ('sim3.py','replay.go','mut3.py','edits.json'):
+    (out/name).write_text(d['drivers'][name])
+(out/'d3.json').write_text(json.dumps({'Replace':{str(Path.cwd()/'tests/d3_test.go'):str(out/'replay.go')}}))
+PY
+go test -count=1 ./...
+go test -race -count=1 ./...
+go vet ./...
+go build ./...
+go vet -tags c519archive ./source/bridge
+go build -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge
+clang -std=c11 -Wall -Wextra -Werror -DC519_CLOCK_TEST inputs/clock.c -o "$out/clock"
+"$out/clock"
+for unit in supervisor protocol clock; do
+  clang -std=c11 -Wall -Wextra -Werror -c "inputs/$unit.c" -o "$out/$unit.o"
+done
+clang -std=c11 -Wall -Wextra -Werror -DC519_SIM inputs/supervisor.c inputs/clock.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/simulation"
+python3 "$out/sim3.py" "$out/simulation" "$C519_TRACES"
+go test -count=1 -overlay "$out/d3.json" -run '^TestD3Replay$' ./tests
+python3 "$out/mut3.py" "$out"
+```
