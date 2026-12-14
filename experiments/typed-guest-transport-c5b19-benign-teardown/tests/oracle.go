@@ -1264,6 +1264,7 @@ const (
 	custodyFailure
 	naturalAbsence
 	signalUncertain
+	storagePendingLate
 )
 
 // Frozen by the synthetic case, never inferred from an untrusted trace.
@@ -1474,7 +1475,7 @@ func (r *attemptReader) finish(a attemptCapture, v attemptVerdict) (attemptVerdi
 	if v == invalidAttempt || !r.control.done() || !r.worker.done() || len(r.frames) != 0 || r.faultSeen != (r.ctx.Fault.Kind != 0) {
 		return invalidAttempt, errAttempt
 	}
-	if (r.pending != nil) != (v == storagePending) || r.pending != nil && r.pending.Received != nil {
+	if (r.pending != nil) != (v == storagePending || v == storagePendingLate) || r.pending != nil && r.pending.Received != nil {
 		return invalidAttempt, errAttempt
 	}
 	if r.record == nil {
@@ -1763,23 +1764,25 @@ func (r *attemptReader) cleanup(pid uint32, id [32]byte, action uint64, late boo
 
 func (r *attemptReader) terminal(id [32]byte, late bool, verdict attemptVerdict) attemptVerdict {
 	c := r.ctx
+	pendingVerdict := storagePending
+	disposition := byte(1)
+	if late {
+		pendingVerdict = storagePendingLate
+		disposition = 2
+	}
 	if r.pending != nil {
 		if r.control.next() == 0 && (c.Fault.Site == 4 || c.Blocked) {
-			return storagePending
+			return pendingVerdict
 		}
 		if r.settle() == 0 {
 			return invalidAttempt
 		}
 	}
-	disposition := byte(1)
-	if late {
-		disposition = 2
-	}
 	if !r.begin(3, id, disposition) {
 		return invalidAttempt
 	}
 	if c.Fault.Kind == 3 && (c.Fault.Site == 4 || c.Blocked) {
-		return storagePending
+		return pendingVerdict
 	}
 	if r.settle() == 0 {
 		return invalidAttempt

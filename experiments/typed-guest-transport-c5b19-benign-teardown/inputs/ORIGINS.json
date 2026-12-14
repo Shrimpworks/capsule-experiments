@@ -2500,5 +2500,20 @@
       "tests/model_test.go": "444de91efc76955549f6914818f50ae9122c97b0ce2e08938ad88b7c572e12f5",
       "tests/oracle_test.go": "101cac72f3628678274f779ec237b126b6756aef47d1f15ed8f9cfc567cd15e4"
     }
+  },
+  "d1_review_correction": {
+    "reviewed_commit": "cdb4c4a3533e7f4eede307a57f8a2746e3e48055",
+    "independent_review_3": "BLOCKED",
+    "finding": "Unsettled identity or terminal storage masked late cleanup.",
+    "test": "go test -count=1 -run '^TestPendingCleanupTiming$' ./tests",
+    "matrix": "Identity and terminal at blocked A-C or dropped D. Force 1000 ms and action 1200 ms independently at limit, plus one tick and plus 1 ms at 125/3 ns per tick.",
+    "red": "32 late cases returned storagePending (3) with nil error. 16 at-limit cases passed.",
+    "green": "All 48 cases passed. Late histories return storagePendingLate (9). Capacity release is rejected.",
+    "implementation_sha256": {
+      "go.mod": "5f40cde18c2d82fe5d57f3a8822377c12e473f1026f174165dfecd126bea3eeb",
+      "tests/oracle.go": "00d535c8582052ed358caf01a7b735f3e2c0c34471ade723c795e9ca633b6b66",
+      "tests/model_test.go": "833a7a8297068f743bc6416b7de65ea5238dd6dec5cfaa51f0858f96553d7adb",
+      "tests/oracle_test.go": "101cac72f3628678274f779ec237b126b6756aef47d1f15ed8f9cfc567cd15e4"
+    }
   }
 }

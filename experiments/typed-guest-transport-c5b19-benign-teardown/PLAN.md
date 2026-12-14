@@ -1874,3 +1874,17 @@ same-tick races, store fault sites, explicit timing/failure classifications,
 full trace capacity and readiness/EOF/EINTR simulations, C5b18 differential
 coverage and integrated restoration evidence. The current budget test checks
 arithmetic and paced waits only. D2–D4 and first-run work are not accepted.
+
+## D1 offline review checkpoint
+
+The [completion plan](https://github.com/Shrimpworks/capsule-corp/blob/3347263cd9057db22aa698e6aad6fc8bb8062e8b/docs/C5B19_GATE3_COMPLETION_PLAN.md)
+defines the scope. The integrated checker consumes supplied synthetic evidence only.
+Independent review 3 returned `BLOCKED` at
+`cdb4c4a3533e7f4eede307a57f8a2746e3e48055`. The finding is accepted.
+Pending identity or terminal storage concealed a timing violation. The correction
+retains that distinction in `storagePendingLate` with completion and capacity
+still closed. See `inputs/ORIGINS.json` under `d1_review_correction` for the
+regression matrix and revised hashes. The earlier `d1_v1` hashes describe
+the reviewed candidate. All 23 negative captures were rejected again and all
+18 selected mutations still failed their named tests on the correction.
+Independent acceptance remains open. D2 and any child run remain on hold.

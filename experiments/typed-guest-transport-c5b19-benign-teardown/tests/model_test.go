@@ -929,13 +929,14 @@ func (x *traceScript) cancel() {
 	x.event(12)
 	x.aux(19, x.tick)
 }
-func (x *traceScript) stop() {
+func (x *traceScript) stop() { x.stopAfter(24000) }
+func (x *traceScript) stopAfter(forceTicks uint64) {
 	x.event(23)
 	x.event(24)
 	x.event(20)
 	x.event(21)
 	x.event(22)
-	x.tick += 24000
+	x.tick += forceTicks
 	x.event(23)
 	e := x.event(24)
 	e[167] = 42
@@ -1562,6 +1563,59 @@ func TestD1TransportFailures(t *testing.T) {
 			binary.BigEndian.PutUint32(lane[168:], uint32(res.errno))
 			if v, err := checkAttempt(c, a); err == nil || v != invalidAttempt {
 				t.Fatalf("kind %d %+v", k, res)
+			}
+		}
+	}
+}
+
+func TestPendingCleanupTiming(t *testing.T) {
+	for _, k := range []byte{2, 3} {
+		for site := byte(1); site <= 4; site++ {
+			for _, action := range []bool{false, true} {
+				for _, extra := range []uint64{0, 1, 24000} {
+					t.Run(fmt.Sprintf("op%d/site%d/action=%t/extra%d", k, site, action, extra), func(t *testing.T) {
+						x := preparedScript(t)
+						x.c.Fault = storeFault{k, site, 0}
+						x.c.Blocked = site != 4
+						pending := func(disposition byte) {
+							r := x.request(k, true, disposition)
+							if site == 4 {
+								x.store(r, 1, 4, 0)
+								return
+							}
+							edge := capturedPairFixture(t, 3, r, 0).Event
+							edge[5], edge[7], edge[175] = 2, 26, site
+							x.emit(edge)
+							if site >= 2 {
+								x.a.Record = recordFromRequest(r)
+							}
+						}
+						if k == 2 {
+							pending(1)
+						} else {
+							x.write(2, 1, true, 0)
+						}
+						x.tick++
+						x.cancel()
+						// At 125/3 ns per tick, isolate each bound while the other holds.
+						if action {
+							x.tick += 1199*24000 + extra
+							x.stop()
+						} else {
+							x.stopAfter(1000*24000 + extra)
+						}
+						disposition, want := byte(1), storagePending
+						if extra != 0 {
+							disposition, want = 2, storagePendingLate
+						}
+						if k == 3 {
+							pending(disposition)
+						}
+						x.expect(want)
+						x.a.CapacityReleased = true
+						x.expect(invalidAttempt)
+					})
+				}
 			}
 		}
 	}
