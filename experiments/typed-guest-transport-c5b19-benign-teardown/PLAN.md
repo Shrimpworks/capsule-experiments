@@ -2383,3 +2383,26 @@ read-only FIFO. The shared predicate is exercised against synthetic modes,
 swapped identities and aliases. The instrumented configuration remains
 compile-only pending separate resolution of sanitizer pre-main behavior.
 No live authorization has been supplied.
+
+## Final dual review and local follow-up
+
+At 520d253, GPT-6.1 Sol High passed the bounded offline review and
+GPT-6.3 Astra High returned BLOCKED. Both withheld Gate 4 acceptance.
+Two corrective changes follow that review.
+
+1. The simulated Supervisor now uses PID 41 and its fixture uses PID 42.
+   Matching custody and supervision files that both name the fixture
+   previously passed. The verifier now rejects that alias against the
+   kind-10 creation event. The new negative failed before correction.
+2. The harness checks its entry descriptor set and uses the Darwin
+   POSIX_SPAWN_SETEXEC replacement operation with CLOEXEC_DEFAULT instead
+   of plain execve for the verifier. This is the same process role and
+   lifetime. The only allowlisted descriptors are the original attempt
+   directory at stdin and /dev/null at stdout and stderr. There is no
+   alternative launch if setup fails. Synthetic tests cover an extra FD,
+   missing stdin and the configured replacement flags and descriptor set.
+
+These changes have local evidence only. The three-round cap has been
+reached. Gate 4 acceptance and first-run permission remain BLOCKED.
+The ordinary and instrumented native paths remain disabled. Neither a
+build nor a review is permission to create any live fixture.

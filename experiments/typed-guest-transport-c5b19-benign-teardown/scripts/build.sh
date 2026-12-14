@@ -186,6 +186,7 @@ func verify() bool {
  // closing the request endpoint. A reply may still arrive during drain.
  absent,terminal:=uint64(0),uint64(0)
  for p:=a.Lanes[0];len(p)>=256;p=p[256:] {
+  if p[7]==10 {require(u32(p[160:])!=pid)}
   if p[7]==25 {absent=u64(p[16:])}
   if absent!=0 && p[7]==4 {terminal=u64(p[16:])}
  }

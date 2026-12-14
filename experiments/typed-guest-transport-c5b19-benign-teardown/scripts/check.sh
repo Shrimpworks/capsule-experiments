@@ -111,11 +111,11 @@ for path in sorted((out/'traces').iterdir()):
  elif (root/'record').exists(): (root/'record').unlink()
  def be(x,n):return x.to_bytes(n,'big')
  last=int.from_bytes(blocks[2][16:24],'big')
- custody=be(42,4)+be(1,8)+be(last,8)+be(42,4)+bytes(24)
+ custody=be(41,4)+be(1,8)+be(last,8)+be(41,4)+bytes(24)
  custody+=(be(12000001,8)+be(57,4) if case=='cancel' else bytes(12))+bytes(4)
  st=root.stat()
  origin=be(st.st_dev&0xffffffff,8)+be(st.st_ino,8)+be(1,8)
- proof=be(42,4)+origin[:16]+observations
+ proof=be(41,4)+origin[:16]+observations
  (root/'origin').write_bytes(origin)
  (root/'supervision').write_bytes(proof)
  (root/'custody').write_bytes(custody)
@@ -131,6 +131,14 @@ for path in sorted((out/'traces').iterdir()):
  import hashlib
  (root/'record.digest').write_bytes(hashlib.sha256(blocks[4]).digest())
  replay(case,'reaped',True)
+ # A single attempt cannot use its Supervisor PID for its own child.
+ child=next(blocks[0][i+160:i+164] for i in range(0,len(blocks[0]),256) if blocks[0][i+7]==10)
+ assert child==be(42,4)
+ (root/'custody').write_bytes(child+custody[4:20]+child+custody[24:])
+ (root/'supervision').write_bytes(child+proof[4:])
+ replay(case,'reaped',False)
+ (root/'custody').write_bytes(custody)
+ (root/'supervision').write_bytes(proof)
  # An in-range shutdown that precedes absence must still be rejected.
  (root/'supervision').write_bytes(proof[:32]+proof[24:32]+proof[40:])
  replay(case,'reaped',False)

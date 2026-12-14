@@ -333,6 +333,59 @@ static ssize_t simulate_write(int fd,const uint8_t *p,size_t n) {
 }
 #define write simulate_write
 #endif
+#ifdef C519_TEST
+static int ambient=-1,replacement_flags,replacement_set;
+static int entry_flags(int fd) {
+    if ((fd<3 && fd!=ambient) || (fd>=3 && fd==ambient)) return 0;
+    errno=EBADF;
+    return -1;
+}
+#else
+static int entry_flags(int fd) { return fcntl(fd,F_GETFD); }
+#endif
+static bool entry_descriptors(void) {
+#ifdef C519_TEST
+    int limit=64;
+#else
+    int limit=getdtablesize();
+#endif
+    if (limit<3 || limit>1048576) return false;
+    for (int i=0;i<limit;i++) {
+        int flags=entry_flags(i);
+        if (i<3 ? flags!=0 : (flags!=-1 || errno!=EBADF)) return false;
+    }
+    return true;
+}
+// Darwin SETEXEC replaces this image. CLOEXEC_DEFAULT excludes even
+// sparse high descriptors beyond the entry scan and later runtime opens.
+// An error never falls back to another process or a less restricted exec.
+static bool replace_with_verifier(int dir,char **args) {
+    const short flags=POSIX_SPAWN_SETEXEC|POSIX_SPAWN_CLOEXEC_DEFAULT;
+    if (dir<3) return false;
+#ifdef C519_TEST
+    (void)args;
+    replacement_flags=flags;
+    replacement_set=1;
+#else
+    posix_spawnattr_t attrs;
+    posix_spawn_file_actions_t allow;
+    if (posix_spawnattr_init(&attrs) || posix_spawnattr_setflags(&attrs,flags) ||
+        posix_spawn_file_actions_init(&allow) ||
+        posix_spawn_file_actions_adddup2(&allow,dir,STDIN_FILENO)) return false;
+#endif
+    for (int fd=1;fd<=2;fd++) {
+#ifdef C519_TEST
+        replacement_set|=1<<fd;
+#else
+        if (posix_spawn_file_actions_addopen(&allow,fd,"/dev/null",O_WRONLY,0)) return false;
+#endif
+    }
+#ifndef C519_TEST
+    char *empty[]={NULL};
+    (void)posix_spawn(NULL,"./oracle",&allow,&attrs,args,empty);
+#endif
+    return false;
+}
 static void number(uint8_t *p,uint64_t n,int width) {
     while (width) { p[--width]=n; n>>=8; }
 }
@@ -433,6 +486,15 @@ int main(void) {
     char *env[]={NULL},*dirty[]={"x",NULL};
     for (int i=0;i<32;i++)
         assert(ready_to_retire(i&1,i&2,i&4,i&8,i&16)==(i==31));
+    assert(entry_descriptors());
+    ambient=63;
+    assert(!entry_descriptors());
+    ambient=0;
+    assert(!entry_descriptors());
+    ambient=-1;
+    assert(!replace_with_verifier(3,NULL));
+    assert(replacement_flags==(POSIX_SPAWN_SETEXEC|POSIX_SPAWN_CLOEXEC_DEFAULT));
+    assert(replacement_set==7);
     struct stat channels[3]={{0}},names[2]={{0}};
     int modes[3]={O_WRONLY,O_WRONLY,O_RDONLY};
     for (int i=0;i<2;i++) {
@@ -506,8 +568,8 @@ int main(int argc,char **argv,char **env) {
     Inventory inv;
     Clock clock;
     Case test;
-    if (argc!=2 || !select_case(argv[1],&test) || !attest(&inv,argv[1],env) ||
-        !exclusive() || !continuous_init(&clock)) return 1;
+    if (argc!=2 || !entry_descriptors() || !select_case(argv[1],&test) ||
+        !attest(&inv,argv[1],env) || !exclusive() || !continuous_init(&clock)) return 1;
     umask(077);
     struct stat prior;
     if (!lstat("snapshot",&prior) || errno!=ENOENT || mkdir("attempt",0700)) return 1;
@@ -577,8 +639,7 @@ int main(int argc,char **argv,char **env) {
     if (!unchanged(&inv,"oracle",3)) return 1;
     char *verify[]={"oracle",argv[1],ok?"reaped":"manual",NULL};
     // Preserve only the original read-only directory handle as verifier stdin.
-    if (dup2(dir,STDIN_FILENO)!=STDIN_FILENO) return 1;
-    execve("./oracle",verify,empty);
+    (void)replace_with_verifier(dir,verify);
     return 1;
 }
 #endif
