@@ -394,9 +394,32 @@ static void check_codec(Bindings b) {
             Request bad=r;
             bad.bytes[j]^=1;
             Control test=c;
-            // A different fresh ID can be valid but cannot settle the original.
-            if (c519_begin(&test,bad.bytes,397))
+            // Only a fresh post-preparation ID or the first publication
+            // of a different nonzero runner is independently well-formed.
+            bool alternative=(i>0 && j>=280 && j<296) ||
+                             (i==1 && j>=307 && j<339);
+            bool accepted=c519_begin(&test,bad.bytes,397);
+            assert(accepted==alternative);
+            if (alternative) {
                 assert(!c519_settle(&test,answers[i][0].bytes,98));
+                assert(test.active);
+            } else {
+                assert(!test.active && test.generation==c.generation);
+            }
+        }
+        if (i>0) {
+            Request duplicate=r;
+            memcpy(duplicate.bytes+280,c.operation,16);
+            assert(!c519_begin(&c,duplicate.bytes,397));
+        }
+        if (i==2) {
+            Request changed=r;
+            changed.bytes[307]^=1;
+            changed.bytes[339]^=1;
+            assert(!c519_begin(&c,changed.bytes,397));
+            changed=r;
+            memset(changed.bytes+306,0,33);
+            assert(!c519_begin(&c,changed.bytes,397));
         }
         assert(c519_begin(&c,r.bytes,397) && !c519_begin(&c,r.bytes,397));
         assert(!c519_settle(&c,answers[i][0].bytes,97) && !c519_settle(&c,answers[i][0].bytes,99));

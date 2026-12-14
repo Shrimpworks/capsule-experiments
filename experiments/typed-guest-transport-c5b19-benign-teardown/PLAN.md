@@ -1989,3 +1989,15 @@ then passed. Removing TryLock alone with the matching unlock initially
 escaped the nested-call test because closed was already true. A held-lock
 test now covers contention before snapshot. All seven selected weakened
 versions failed their named tests. No exhaustive mutation claim.
+
+### D2 independent review 1
+
+`BLOCKED` on b8f7a08e13f11c9b02ff739360fae4b4333c068a. Accept the P2 test
+finding. A temporary copy with the C generation comparison removed passed
+all 40 cases. Rejecting the original reply was insufficient evidence of
+request refusal. The driver now asserts the exact expected begin verdict for
+every one-byte XOR-1 request mutation. Only a fresh later operation ID or
+a structurally distinct first runner can pass and neither may consume the
+original reply. Also refuse operation reuse, a jointly substituted terminal
+runner and absence, and missing confirmed prefix. The same weakened copy now
+fails at accepted==alternative. Restoring the guard passes all 40 linked cases.

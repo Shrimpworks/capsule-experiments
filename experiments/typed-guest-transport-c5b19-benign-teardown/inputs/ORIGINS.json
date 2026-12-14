@@ -2672,12 +2672,20 @@
     ],
     "mutant_format": "replace first string with second in store.go, also omit deferred Unlock for TryLock, then go test -count=1 -run ^NAME$ ./source/store. Third value names test, fourth is diagnostic excerpt.",
     "implementation_sha256": {
-      "inputs/protocol.c": "d818635d1406301b0950acc10920535657de9e3f8551d482f6823ce024372774",
+      "inputs/protocol.c": "06a59e1be5d161f326f2adea3a4d68c6e39f0cd7beea63188c6f30d9d2afd2fe",
       "inputs/protocol.h": "2301db6cba5dcdf3ed19f7f60d1dfeba66702bb2b056d04b8c13c69ed55b2ddf",
       "inputs/bridge.h": "96e5898d6ab828df2709695570e4672797b8ca63edf6dde0e51dffee3e1c0879",
       "source/bridge/bridge.go": "fe9fc1a10bf4d6c1c04e60798612ba2df071561bc183637c57265894f33a8388",
       "source/store/store.go": "2b9a73be86813df62aa0ab7e089a2ce5553edc5db0fe833aee5d4c41f3db490a",
       "source/store/store_test.go": "149154704fae069932c094f5c2e1fc8b3c2b1cd5281ebab4d2be8b641daaaf99"
+    },
+    "review_1": {
+      "head": "b8f7a08e13f11c9b02ff739360fae4b4333c068a",
+      "disposition": "Accept",
+      "mutant": "remove memcmp(p+296,generation,8) || from c519_begin in a temporary copy",
+      "before": "40 linked cases passed",
+      "after": "Assertion failed: (accepted==alternative), function check_codec, file d2-mut.c, line 402.",
+      "restored": "40 linked cases passed"
     }
   }
 }
