@@ -440,7 +440,7 @@ func TestWriteHistoryRequestBindingAndRejectionOwnership(t *testing.T) {
 // checker. Sequence numbers start at one on each separate writer.
 func syntheticAttempt(t *testing.T, refused bool) (attemptContext, attemptCapture) {
 	t.Helper()
-	ctx := attemptContext{Bindings: obligationFixture(), Numer: 125, Denom: 3, Fixture: [32]byte{44}, Supervisor: [32]byte{55}}
+	ctx := attemptContext{ExclusiveWaiter: true, DefaultDisposition: true, Bindings: obligationFixture(), Numer: 125, Denom: 3, Fixture: [32]byte{44}, Supervisor: [32]byte{55}}
 	a := attemptCapture{Fixture: ctx.Fixture, Supervisor: ctx.Supervisor}
 	tick := uint64(100)
 	add := func(raw []byte) []byte {
@@ -820,5 +820,749 @@ func TestTerminalWait(t *testing.T) {
 			}
 			t.Fatal("missing terminal wait")
 		})
+	}
+}
+
+// The scripted writer only assembles supplied observations. It never asks
+// the oracle which transition to take or how the attempt should end.
+type traceScript struct {
+	t    *testing.T
+	c    attemptContext
+	a    attemptCapture
+	tick uint64
+	id   [32]byte
+}
+
+func script(t *testing.T) *traceScript {
+	c, a := syntheticAttempt(t, false)
+	x := &traceScript{t: t, c: c, tick: 100}
+	x.a.Fixture, x.a.Supervisor = a.Fixture, a.Supervisor
+	x.event(29)
+	x.event(1)
+	return x
+}
+func (x *traceScript) emit(raw []byte) []byte {
+	l := &x.a.Lanes[raw[5]-1]
+	binary.BigEndian.PutUint64(raw[8:], uint64(len(*l)/256+1))
+	binary.BigEndian.PutUint64(raw[16:], x.tick)
+	*l = append(*l, raw...)
+	return (*l)[len(*l)-256:]
+}
+func (x *traceScript) event(k uint16) []byte {
+	raw := eventFieldsFixture(x.t, k)
+	clear(raw[24:32])
+	clear(raw[72:])
+	if k == 11 || k >= 20 && k <= 25 {
+		copy(raw[128:], x.id[:])
+		raw[163] = 42
+	}
+	return x.emit(raw)
+}
+func (x *traceScript) aux(k uint16, v uint64) { binary.BigEndian.PutUint64(x.event(k)[24:], v) }
+func (x *traceScript) create() {
+	x.aux(2, 100)
+	x.event(9)
+	e := x.event(10)
+	e[163] = 42
+	e[167] = 42
+	id, err := deriveProcessIdentity(x.c.Bindings.Attempt, 42, binary.BigEndian.Uint64(e[8:]), x.tick, x.c.Fixture)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	x.id = id
+	x.event(11)
+}
+func (x *traceScript) request(k byte, runner bool, disposition byte) []byte {
+	r := historyRequest(x.t, k, uint64(k), k+10, 12, runner, disposition)
+	if runner {
+		copy(r[307:], x.id[:])
+	}
+	if k == 3 {
+		copy(r[339:], x.id[:])
+	}
+	send := writeResultFixture(x.t, 3, r, 0, 397, 0)
+	x.emit(send.Before.Event)
+	x.emit(send.Result)
+	x.a.Frames = append(x.a.Frames, attemptFrames{Request: r, WorkerReceived: bytes.Clone(r)})
+	return r
+}
+func (x *traceScript) store(r []byte, outcome byte, site byte, delay uint64) {
+	send := capturedPairFixture(x.t, 3, r, 0)
+	store := bytes.Clone(send.Event)
+	store[5] = 2
+	if site != 0 {
+		edge := bytes.Clone(store)
+		edge[7] = 26
+		edge[175] = site
+		x.emit(edge)
+	}
+	now := x.tick
+	x.tick += delay * 24000
+	store[7] = 27
+	store[180] = outcome
+	x.emit(store)
+	if outcome == 1 || site == 2 && outcome == 3 {
+		x.a.Record = recordFromRequest(r)
+	}
+	if site != 4 {
+		worker := writeResultFixture(x.t, 5, r, outcome, 98, 0)
+		x.emit(worker.Before.Event)
+		x.emit(worker.Result)
+		x.a.Frames[len(x.a.Frames)-1].WorkerSent = bytes.Clone(worker.Before.Reply)
+	}
+	x.tick = now
+}
+func (x *traceScript) apply(r []byte, outcome byte) {
+	pair := receivedAppliedFixture(x.t, r, outcome, 1, 1)
+	x.emit(pair.Received.Event)
+	x.emit(pair.Applied)
+	x.a.Frames[len(x.a.Frames)-1].Received = bytes.Clone(pair.Received.Reply)
+}
+func (x *traceScript) write(k, outcome byte, runner bool, disposition byte) {
+	r := x.request(k, runner, disposition)
+	x.store(r, outcome, 0, 0)
+	x.apply(r, outcome)
+}
+func (x *traceScript) cancel() {
+	_, a := cancelledAttempt(x.t, true)
+	x.a.Cancel = a.Cancel
+	x.event(12)
+	x.aux(19, x.tick)
+}
+func (x *traceScript) stop() {
+	x.event(23)
+	x.event(24)
+	x.event(20)
+	x.event(21)
+	x.event(22)
+	x.tick += 24000
+	x.event(23)
+	e := x.event(24)
+	e[167] = 42
+	e[179] = 9
+	x.event(25)
+}
+func (x *traceScript) expect(want attemptVerdict) {
+	x.t.Helper()
+	got, err := checkAttempt(x.c, x.a)
+	if got != want || (err != nil) != (want == invalidAttempt) {
+		x.t.Fatalf("verdict=%d error=%v, want %d", got, err, want)
+	}
+}
+func TestStorageDelayMatrix(t *testing.T) {
+	for _, k := range []byte{2, 3} {
+		for site := byte(1); site <= 4; site++ {
+			for _, ms := range []uint64{0, 800, 1200, 1600} {
+				t.Run(fmt.Sprintf("op%d/site%d/%dms", k, site, ms), func(t *testing.T) {
+					x := script(t)
+					x.c.Fault = storeFault{k, site, ms}
+					x.write(1, 1, false, 0)
+					x.create()
+					if k == 3 {
+						x.write(2, 1, true, 0)
+						x.tick++
+						x.cancel()
+						x.stop()
+					}
+					r := x.request(k, true, 1)
+					due := x.tick + ms*24000
+					x.store(r, 1, site, ms)
+					if k == 2 {
+						x.cancel()
+						if ms == 0 && site != 4 {
+							x.apply(r, 1)
+						}
+						x.stop()
+					}
+					if site == 4 {
+						x.expect(storagePending)
+						x.a.Record = nil
+						x.expect(invalidAttempt)
+						return
+					}
+					if x.tick <= due {
+						x.tick = due
+						x.apply(r, 1)
+					}
+					if k == 2 {
+						x.write(3, 1, true, 1)
+					}
+					x.expect(absenceRecorded)
+					x.c.Fault.DelayMS = 799
+					x.expect(invalidAttempt)
+				})
+			}
+		}
+	}
+}
+func TestPreparationOutcomes(t *testing.T) {
+	for _, outcome := range []byte{1, 2, 3} {
+		x := script(t)
+		r := x.request(1, false, 0)
+		x.store(r, outcome, 0, 0)
+		x.tick += 24_000_000
+		x.aux(2, 100)
+		x.expect(storagePending)
+		x.apply(r, outcome)
+		x.expect(preparationRefused)
+		x.create()
+		x.expect(invalidAttempt)
+	}
+	x := script(t)
+	x.write(1, 3, false, 0)
+	x.expect(storageUncertain)
+	x = script(t)
+	x.write(1, 1, false, 0)
+	x.tick += 24_000_000
+	x.aux(2, 100)
+	x.expect(preparationRefused)
+}
+func TestFailedOrUnknownWrites(t *testing.T) {
+	for _, k := range []byte{2, 3} {
+		for _, out := range []byte{2, 3} {
+			x := script(t)
+			x.write(1, 1, false, 0)
+			x.create()
+			if k == 2 {
+				x.write(2, out, true, 0)
+				x.event(18)
+				x.aux(19, x.tick)
+			} else {
+				x.write(2, 1, true, 0)
+				x.tick++
+				x.cancel()
+			}
+			x.stop()
+			if k == 2 {
+				x.write(3, 1, false, 1)
+			} else {
+				x.write(3, out, true, 1)
+			}
+			x.expect(storageUncertain)
+		}
+	}
+}
+
+func preparedScript(t *testing.T) *traceScript {
+	x := script(t)
+	x.write(1, 1, false, 0)
+	x.create()
+	return x
+}
+func confirmedScript(t *testing.T) *traceScript {
+	x := preparedScript(t)
+	x.write(2, 1, true, 0)
+	return x
+}
+func (x *traceScript) fatal() { x.event(18); x.aux(19, x.tick) }
+func (x *traceScript) start(delay uint64) {
+	x.aux(2, 100)
+	x.event(13)
+	at := x.tick
+	x.tick += delay
+	x.event(14)
+	x.event(15)[167] = 1
+	x.aux(16, at)
+}
+func TestStopWinsAndPendingBlocksPublication(t *testing.T) {
+	for _, fatal := range []bool{false, true} {
+		for _, order := range []string{"stop-first", "reply-first", "delayed", "overlap", "restart", "second-signal"} {
+			t.Run(fmt.Sprintf("%t/%s", fatal, order), func(t *testing.T) {
+				x := preparedScript(t)
+				r := x.request(2, true, 0)
+				x.store(r, 1, 0, 0)
+				x.tick++
+				if fatal {
+					x.tick = 24_000_100
+				}
+				if order == "reply-first" {
+					x.apply(r, 1)
+				}
+				if fatal {
+					x.fatal()
+				} else {
+					x.cancel()
+				}
+				if order != "reply-first" && order != "delayed" && order != "overlap" {
+					x.apply(r, 1)
+				}
+				if order == "restart" {
+					x.start(0)
+				}
+				x.stop()
+				if order == "delayed" {
+					x.apply(r, 1)
+				}
+				if order == "second-signal" {
+					x.event(20)
+					x.event(21)
+					x.event(22)
+				}
+				x.write(3, 1, true, 1)
+				if order == "stop-first" || order == "delayed" {
+					x.expect(absenceRecorded)
+				} else {
+					x.expect(invalidAttempt)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkerBlockedAndSnapshotUncertainty(t *testing.T) {
+	for _, k := range []byte{2, 3} {
+		for _, site := range []byte{1, 2, 3} {
+			x := preparedScript(t)
+			if k == 3 {
+				x.write(2, 1, true, 0)
+				x.tick++
+				x.cancel()
+				x.stop()
+			}
+			x.c.Fault = storeFault{k, site, 0}
+			x.c.Blocked = true
+			r := x.request(k, true, 1)
+			edge := capturedPairFixture(t, 3, r, 0).Event
+			edge[5] = 2
+			edge[7] = 26
+			edge[175] = site
+			x.emit(edge)
+			if site >= 2 {
+				x.a.Record = recordFromRequest(r)
+			}
+			if k == 2 {
+				x.tick++
+				x.cancel()
+				x.stop()
+			}
+			x.expect(storagePending)
+			x.a.ClaimedSuccess = true
+			x.expect(storagePending)
+			x.a.PublicCompletion = true
+			x.expect(invalidAttempt)
+			x.a.PublicCompletion = false
+			x.a.CapacityReleased = true
+			x.expect(invalidAttempt)
+			x.a.CapacityReleased = false
+			x.c.Blocked = false
+			x.expect(invalidAttempt)
+		}
+	}
+	x := confirmedScript(t)
+	x.tick++
+	x.cancel()
+	x.stop()
+	x.c.Fault = storeFault{3, 2, 800}
+	r := x.request(3, true, 1)
+	x.store(r, 3, 2, 800)
+	x.tick += 800 * 24000
+	x.apply(r, 3)
+	x.expect(storageUncertain)
+}
+
+func TestServiceBoundaryScenarios(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		for _, ms := range []uint64{0, 800, 1000, 1200, 1600} {
+			t.Run(fmt.Sprintf("before=%t/%d", before, ms), func(t *testing.T) {
+				x := confirmedScript(t)
+				delta := ms * 24000
+				if before {
+					x.tick += delta
+					delta = 0
+				}
+				want := absenceRecorded
+				if ms < 1000 {
+					x.start(delta)
+					x.tick++
+					x.cancel()
+				} else {
+					if before {
+						x.aux(2, 100)
+					} else {
+						x.start(delta)
+					}
+					x.fatal()
+					if !before || ms > 1000 {
+						want = timingViolation
+					}
+				}
+				x.stop()
+				disposition := byte(1)
+				if want == timingViolation {
+					disposition = 2
+				}
+				x.write(3, 1, true, disposition)
+				x.expect(want)
+			})
+		}
+	}
+	for _, late := range []uint64{1, 24000, 24_000_000} {
+		x := confirmedScript(t)
+		x.start(0)
+		x.tick += 24_000_000 + late
+		x.aux(17, 24_000_100)
+		x.aux(19, 24_000_100)
+		x.stop()
+		x.write(3, 1, true, 2)
+		x.expect(timingViolation)
+	}
+}
+
+func TestCustodyOutcomes(t *testing.T) {
+	for _, test := range []string{"natural", "ECHILD", "ESRCH", "response-lost", "competing", "disposition", "alarm"} {
+		t.Run(test, func(t *testing.T) {
+			x := confirmedScript(t)
+			x.tick++
+			x.cancel()
+			x.event(23)
+			e := x.event(24)
+			switch test {
+			case "natural", "alarm":
+				e[167] = 42
+				if test == "alarm" {
+					e[179] = 14
+				}
+				x.event(25)
+				x.write(3, 1, true, 1)
+				if test == "alarm" {
+					x.expect(invalidAttempt)
+				} else {
+					x.expect(naturalAbsence)
+				}
+			case "ECHILD":
+				binary.BigEndian.PutUint32(e[164:], ^uint32(0))
+				e[171] = 10
+				x.expect(custodyFailure)
+			case "competing", "disposition":
+				x.c.ExclusiveWaiter = test != "competing"
+				x.c.DefaultDisposition = test != "disposition"
+				x.expect(invalidAttempt)
+			default:
+				x.event(20)
+				x.event(21)
+				result := x.event(22)
+				binary.BigEndian.PutUint32(result[164:], ^uint32(0))
+				result[171] = 3
+				if test == "response-lost" {
+					result[171] = 4
+				}
+				x.tick += 24000
+				x.event(23)
+				wait := x.event(24)
+				wait[167] = 42
+				if test == "response-lost" {
+					wait[179] = 9
+				}
+				x.event(25)
+				x.write(3, 1, true, 1)
+				if test == "response-lost" {
+					x.expect(signalUncertain)
+				} else {
+					x.expect(custodyFailure)
+				}
+			}
+		})
+	}
+}
+
+// Reference for one pending reply and one cancellation endpoint in the
+// finite D3 simulation. These symbols are not new trace fields. A resample
+// is required after EINTR but by itself does not credit a millisecond.
+type pollObservation byte
+
+const (
+	waitZero pollObservation = iota
+	cancelReady
+	replyReady
+	cancelEOF
+	replyEOF
+	replyError
+	elapsedMillisecond
+	interrupted
+	resampled
+)
+
+func interruptStorm(n int) []pollObservation {
+	var events []pollObservation
+	for i := 0; i < n; i++ {
+		events = append(events, interrupted, resampled)
+	}
+	return events
+}
+func validPollScript(events []pollObservation) bool {
+	if len(events) == 0 || len(events) > 32768 {
+		return false
+	}
+	cancel, reply, paced, sample := true, true, true, false
+	waits, interrupts := 0, 0
+	for _, event := range events {
+		if sample && event != resampled {
+			return false
+		}
+		switch event {
+		case interrupted:
+			interrupts++
+			if interrupts > 512 {
+				return false
+			}
+			sample = true
+		case resampled:
+			if !sample {
+				return false
+			}
+			sample = false
+		case waitZero:
+			waits++
+			if !paced || waits > 6999 {
+				return false
+			}
+			paced = false
+		case elapsedMillisecond:
+			paced = true
+		case cancelReady, cancelEOF:
+			if !cancel {
+				return false
+			}
+			cancel = false
+			paced = paced || event == cancelReady
+		case replyReady, replyEOF, replyError:
+			if !reply {
+				return false
+			}
+			reply = false
+			paced = paced || event == replyReady
+		default:
+			return false
+		}
+	}
+	return !sample
+}
+
+func TestD1FrozenInputsAndCausality(t *testing.T) {
+	t.Run("false waiter", func(t *testing.T) {
+		c, a := syntheticAttempt(t, false)
+		c.ExclusiveWaiter = false
+		if _, err := checkAttempt(c, a); err == nil {
+			t.Fatal("accepted competing waiter")
+		}
+	})
+	t.Run("changed disposition", func(t *testing.T) {
+		c, a := syntheticAttempt(t, false)
+		c.DefaultDisposition = false
+		if _, err := checkAttempt(c, a); err == nil {
+			t.Fatal("changed disposition")
+		}
+	})
+	t.Run("preparation cancelled", func(t *testing.T) {
+		x := script(t)
+		r := x.request(1, false, 0)
+		x.store(r, 1, 0, 0)
+		x.cancel()
+		x.apply(r, 1)
+		x.expect(preparationRefused)
+		x = script(t)
+		x.write(1, 1, false, 0)
+		x.cancel()
+		x.expect(invalidAttempt)
+	})
+	t.Run("control delay lower bound", func(t *testing.T) {
+		x := preparedScript(t)
+		x.c.Fault = storeFault{2, 1, 800}
+		r := x.request(2, true, 0)
+		x.store(r, 1, 1, 800)
+		x.apply(r, 1)
+		x.start(0)
+		x.tick++
+		x.cancel()
+		x.stop()
+		x.tick += 800 * 24000
+		x.write(3, 1, true, 1)
+		x.expect(invalidAttempt)
+	})
+	t.Run("start same tick as pending cancel", func(t *testing.T) {
+		x := confirmedScript(t)
+		x.start(0)
+		x.cancel()
+		x.stop()
+		x.write(3, 1, true, 1)
+		x.expect(invalidAttempt)
+	})
+	t.Run("late spawn", func(t *testing.T) {
+		x := script(t)
+		x.write(1, 1, false, 0)
+		x.aux(2, 100)
+		x.event(9)
+		x.tick += 24_000_001
+		e := x.event(10)
+		e[163] = 42
+		e[167] = 42
+		var err error
+		x.id, err = deriveProcessIdentity(x.c.Bindings.Attempt, 42, binary.BigEndian.Uint64(e[8:]), x.tick, x.c.Fixture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.event(11)
+		x.fatal()
+		x.stop()
+		r := historyRequest(t, 3, 2, 13, 12, false, 2)
+		copy(r[339:], x.id[:])
+		send := writeResultFixture(t, 3, r, 0, 397, 0)
+		x.emit(send.Before.Event)
+		x.emit(send.Result)
+		x.a.Frames = append(x.a.Frames, attemptFrames{Request: r, WorkerReceived: bytes.Clone(r)})
+		x.store(r, 1, 0, 0)
+		x.apply(r, 1)
+		x.expect(timingViolation)
+	})
+}
+
+// d1Counterexamples returns complete captures, including sidecars, for the
+// restoration corpus. Re-number structural edits so a gap alone cannot cause
+// rejection. None of these synthetic caller claims may supply authority.
+func d1Counterexamples(t *testing.T) map[string]*traceScript {
+	cases := make(map[string]*traceScript)
+	baseline := func(name string) *traceScript {
+		c, a := syntheticAttempt(t, false)
+		x := &traceScript{t: t, c: c, a: a}
+		cases[name] = x
+		return x
+	}
+	find := func(x *traceScript, kind byte, last bool) int {
+		n := -1
+		for i := 0; i < len(x.a.Lanes[0]); i += 256 {
+			if x.a.Lanes[0][i+7] == kind {
+				n = i
+				if !last {
+					break
+				}
+			}
+		}
+		if n < 0 {
+			t.Fatal("missing event", kind)
+		}
+		return n
+	}
+	splice := func(x *traceScript, i, remove int, extra []byte) {
+		r := x.a.Lanes[0]
+		newLane := append(bytes.Clone(r[:i]), extra...)
+		newLane = append(newLane, r[i+remove:]...)
+		for j := 0; j < len(newLane); j += 256 {
+			binary.BigEndian.PutUint64(newLane[j+8:], uint64(j/256+1))
+		}
+		x.a.Lanes[0] = newLane
+	}
+	x := script(t)
+	cases["preparation-bypass"] = x
+	prep := x.request(1, false, 0)
+	x.store(prep, 1, 0, 0)
+	x.create()
+	x.write(2, 1, true, 0)
+	x.tick++
+	x.cancel()
+	x.stop()
+	x.write(3, 1, true, 1)
+	x = baseline("missing-preparation")
+	splice(x, find(x, 3, false), 4*256, nil)
+	x = baseline("second-signal")
+	i := find(x, 20, false)
+	splice(x, i, 0, x.a.Lanes[0][i:i+3*256])
+	x = baseline("forged-absence")
+	x.a.Lanes[0][find(x, 25, false)+128] ^= 1
+	x = baseline("missing-live-probe")
+	splice(x, find(x, 23, false), 512, nil)
+	x = baseline("terminal-before-absence")
+	i = find(x, 25, false)
+	raw := x.a.Lanes[0]
+	splice(x, i, 5*256, append(bytes.Clone(raw[i+256:]), raw[i:i+256]...))
+	x = baseline("candidate-substitution")
+	x.a.Frames[1].WorkerReceived[308] ^= 1
+	x = baseline("stale-setup")
+	for _, k := range []byte{15, 16} {
+		binary.BigEndian.PutUint64(x.a.Lanes[0][find(x, k, false)+16:], 24_000_100)
+	}
+	x = baseline("late-wall")
+	i = find(x, 17, false)
+	for j := i; j < len(x.a.Lanes[0]); j += 256 {
+		p := x.a.Lanes[0][j+16:]
+		binary.BigEndian.PutUint64(p, binary.BigEndian.Uint64(p)+1)
+	}
+	x = baseline("rounded-force")
+	i = find(x, 21, false)
+	for j := i; j < len(x.a.Lanes[0]); j += 256 {
+		p := x.a.Lanes[0][j+16:]
+		binary.BigEndian.PutUint64(p, binary.BigEndian.Uint64(p)+23_976_001)
+	}
+	x = baseline("restarted-action")
+	i = find(x, 19, false)
+	binary.BigEndian.PutUint64(x.a.Lanes[0][i+24:], 24_000_101)
+	for j := i; j < len(x.a.Lanes[0]); j += 256 {
+		p := x.a.Lanes[0][j+16:]
+		binary.BigEndian.PutUint64(p, binary.BigEndian.Uint64(p)+1)
+	}
+	baseline("release").a.CapacityReleased = true
+	x = baseline("unpaced")
+	i = find(x, 23, true)
+	binary.BigEndian.PutUint64(x.a.Lanes[0][i+16:], 24_024_099)
+	baseline("completion").a.PublicCompletion = true
+	baseline("mixed-clock").a.Lanes[1][39]++
+	baseline("trace-fault").a.Lanes[2][7] = 28
+	x = baseline("harness-absence")
+	x.a.Lanes[0][find(x, 25, false)+5] = 3
+	x = baseline("forged-success")
+	x.a.ClaimedSuccess = true
+	x.a.Record = nil
+	for _, name := range []string{"stop-waits-on-store", "overlap", "reply-first", "late-start", "duplicate-reply"} {
+		x := preparedScript(t)
+		cases[name] = x
+		r := x.request(2, true, 0)
+		x.store(r, 1, 0, 0)
+		x.tick++
+		if name == "reply-first" {
+			x.apply(r, 1)
+		}
+		x.cancel()
+		if name == "stop-waits-on-store" {
+			x.tick += 800 * 24000
+		}
+		if name != "overlap" && name != "reply-first" {
+			x.apply(r, 1)
+		}
+		if name == "duplicate-reply" {
+			x.apply(r, 1)
+		}
+		if name == "late-start" {
+			x.start(0)
+		}
+		x.stop()
+		x.write(3, 1, true, 1)
+	}
+	return cases
+}
+func TestD1Counterexamples(t *testing.T) {
+	for name, x := range d1Counterexamples(t) {
+		t.Run(name, func(t *testing.T) {
+			if v, err := checkAttempt(x.c, x.a); err == nil || v != invalidAttempt {
+				t.Fatalf("restoration accepted: %d", v)
+			}
+		})
+	}
+}
+func TestD1TransportFailures(t *testing.T) {
+	for _, k := range []byte{4, 6, 15} {
+		for _, res := range []struct{ n, errno int32 }{{0, 0}, {-1, 35}, {-1, 32}, {2, 0}, {398, 0}, {1, 32}} {
+			c, a := syntheticAttempt(t, false)
+			lane := a.Lanes[0]
+			if k == 6 {
+				lane = a.Lanes[1]
+			}
+			for len(lane) > 0 && lane[7] != k {
+				lane = lane[256:]
+			}
+			binary.BigEndian.PutUint32(lane[164:], uint32(res.n))
+			binary.BigEndian.PutUint32(lane[168:], uint32(res.errno))
+			if v, err := checkAttempt(c, a); err == nil || v != invalidAttempt {
+				t.Fatalf("kind %d %+v", k, res)
+			}
+		}
 	}
 }

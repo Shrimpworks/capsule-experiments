@@ -2185,5 +2185,320 @@
       "tests/oracle_test.go": "8c10cdab499b5e0e9260848548adae83fc788b9f1c26defae054dd06c9cf5b2c"
     },
     "d1_accepted": false
+  },
+  "d1_v1": {
+    "base": "74b1e7eae2d5ba558a35aae021c10f7000c63172",
+    "canonical": "3347263cd9057db22aa698e6aad6fc8bb8062e8b",
+    "format": "base64(gzip(Go encoding/json map of case to Context, Capture, Verdict)); byte slices are base64; 0 = invalidAttempt",
+    "raw_sha256": "02a924033e65c0ae311e2ebbbd16b248e989f95f7c23f2f10cbd493b9ceaf26f",
+    "raw_bytes": 456721,
+    "cases": [
+      "candidate-substitution",
+      "completion",
+      "duplicate-reply",
+      "forged-absence",
+      "forged-success",
+      "harness-absence",
+      "late-start",
+      "late-wall",
+      "missing-live-probe",
+      "missing-preparation",
+      "mixed-clock",
+      "overlap",
+      "preparation-bypass",
+      "release",
+      "reply-first",
+      "restarted-action",
+      "rounded-force",
+      "second-signal",
+      "stale-setup",
+      "stop-waits-on-store",
+      "terminal-before-absence",
+      "trace-fault",
+      "unpaced"
+    ],
+    "captures": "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",
+    "mutants": {
+      "stop-waits-on-store": {
+        "original": " || r.lastApply != stop.Tick",
+        "replacement": "",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^stop-waits-on-store$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/stop-waits-on-store (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.305s\nFAIL",
+        "killed": true
+      },
+      "reply-first": {
+        "original": "r.pending == nil && e.Tick <= r.lastApply",
+        "replacement": "r.pending == nil && e.Tick < r.lastApply",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^reply-first$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/reply-first (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.354s\nFAIL",
+        "killed": true
+      },
+      "rounded-force": {
+        "original": "c.elapsed(latch.Tick, absence.Tick, secondNS) > 0",
+        "replacement": "c.elapsed(latch.Tick, absence.Tick, secondNS+1000000) > 0",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^rounded-force$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/rounded-force (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.220s\nFAIL",
+        "killed": true
+      },
+      "restarted-action": {
+        "original": "if stop.AuxiliaryTick != action {",
+        "replacement": "if stop.AuxiliaryTick == 0 {",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^restarted-action$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/restarted-action (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.218s\nFAIL",
+        "killed": true
+      },
+      "late-wall": {
+        "original": "wall.Tick != wall.AuxiliaryTick",
+        "replacement": "false",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^late-wall$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/late-wall (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.220s\nFAIL",
+        "killed": true
+      },
+      "stale-setup": {
+        "original": "post.Tick, secondNS) >= 0",
+        "replacement": "post.Tick, secondNS) > 0",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^stale-setup$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/stale-setup (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.418s\nFAIL",
+        "killed": true
+      },
+      "second-signal": {
+        "original": "var status eventEnvelope\n",
+        "replacement": "if r.control.next()==20{take(20);take(21);take(22)};var status eventEnvelope\n",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^second-signal$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/second-signal (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.214s\nFAIL",
+        "killed": true
+      },
+      "forged-absence": {
+        "original": "!owns(absence) || status.SyscallResult",
+        "replacement": "status.SyscallResult",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^forged-absence$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/forged-absence (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.276s\nFAIL",
+        "killed": true
+      },
+      "unpaced": {
+        "original": "c.elapsed(previous, wait.Tick, 1_000_000) < 0",
+        "replacement": "c.elapsed(previous, wait.Tick, 999_000) < 0",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^unpaced$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/unpaced (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.220s\nFAIL",
+        "killed": true
+      },
+      "release": {
+        "original": "a.PublicCompletion || a.CapacityReleased",
+        "replacement": "a.PublicCompletion",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^release$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/release (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.243s\nFAIL",
+        "killed": true
+      },
+      "completion": {
+        "original": "a.PublicCompletion || a.CapacityReleased",
+        "replacement": "a.CapacityReleased",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^completion$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/completion (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.438s\nFAIL",
+        "killed": true
+      },
+      "late-start": {
+        "original": "return r.cleanup(created.PID, id, action, late)",
+        "replacement": "if r.control.next()==2{take(2);take(13);take(14);take(15);take(16)};return r.cleanup(created.PID, id, action, late)",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^late-start$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/late-start (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.200s\nFAIL",
+        "killed": true
+      },
+      "duplicate-reply": {
+        "original": "return r.cleanup(created.PID, id, action, late)",
+        "replacement": "if r.control.next()==7{take(7);take(8)};return r.cleanup(created.PID, id, action, late)",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^duplicate-reply$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/duplicate-reply (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.233s\nFAIL",
+        "killed": true
+      },
+      "forged-success": {
+        "original": "func checkAttempt(c attemptContext, a attemptCapture) (attemptVerdict, error) {",
+        "replacement": "func checkAttempt(c attemptContext, a attemptCapture) (attemptVerdict, error) {if a.ClaimedSuccess{return absenceRecorded,nil}",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^forged-success$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/forged-success (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.222s\nFAIL",
+        "killed": true
+      },
+      "candidate-substitution": {
+        "original": "f := &r.frames[0]",
+        "replacement": "f := &r.frames[0]; f.WorkerReceived=f.Request",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^candidate-substitution$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/candidate-substitution (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.279s\nFAIL",
+        "killed": true
+      },
+      "terminal-before-absence": {
+        "original": "absence := take(25)\n\tif !owns(absence) || status.SyscallResult",
+        "replacement": "if r.control.next()==3&&len(r.control.raw)==1280{raw:=r.control.raw;r.control.raw=append(bytes.Clone(raw[1024:]),raw[:1024]...)}\n absence := take(25)\n if !owns(absence) || status.SyscallResult",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^terminal-before-absence$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/terminal-before-absence (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.219s\nFAIL",
+        "killed": true
+      },
+      "preparation-bypass": {
+        "original": "func (r *attemptReader) settle() byte {",
+        "replacement": "func (r *attemptReader) settle() byte {if r.pending!=nil && r.control.next()!=7{\n f:=r.pending\n if r.history.history.history.applyReply(f.WorkerSent)!=nil{return 0}\n r.pending=nil\n return 1\n }",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^preparation-bypass$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/preparation-bypass (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.286s\nFAIL",
+        "killed": true,
+        "additional_edit": [
+          "if r.control.next() == 2 || r.control.next() == 12 {",
+          "if r.control.next() == 12 {"
+        ]
+      },
+      "overlap": {
+        "original": "func (r *attemptReader) settle() byte {",
+        "replacement": "func (r *attemptReader) settle() byte {if r.pending!=nil && r.control.next()!=7{\n f:=r.pending\n if r.history.history.history.applyReply(f.WorkerSent)!=nil{return 0}\n r.pending=nil\n return 1\n }",
+        "test": [
+          "go",
+          "test",
+          "-count=1",
+          "-run",
+          "^TestD1Counterexamples$/^overlap$",
+          "./tests"
+        ],
+        "exit": 1,
+        "diagnostic": "--- FAIL: TestD1Counterexamples (0.00s)\n    --- FAIL: TestD1Counterexamples/overlap (0.00s)\n        model_test.go:1545: restoration accepted: 2\nFAIL\nFAIL\tcapsule.experiments/c5b19/tests\t0.200s\nFAIL",
+        "killed": true
+      }
+    },
+    "implementation_sha256": {
+      "go.mod": "5f40cde18c2d82fe5d57f3a8822377c12e473f1026f174165dfecd126bea3eeb",
+      "tests/oracle.go": "bb76644cace5c07541741f425ad34d680d5cf2038afc5cb9c854f6a3d8cd5bbf",
+      "tests/model_test.go": "444de91efc76955549f6914818f50ae9122c97b0ce2e08938ad88b7c572e12f5",
+      "tests/oracle_test.go": "101cac72f3628678274f779ec237b126b6756aef47d1f15ed8f9cfc567cd15e4"
+    }
   }
 }

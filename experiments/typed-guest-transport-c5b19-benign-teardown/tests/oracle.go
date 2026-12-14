@@ -1258,20 +1258,45 @@ const (
 	invalidAttempt attemptVerdict = iota
 	preparationRefused
 	absenceRecorded
+	storagePending
+	storageUncertain
+	timingViolation
+	custodyFailure
+	naturalAbsence
+	signalUncertain
 )
 
+// Frozen by the synthetic case, never inferred from an untrusted trace.
+type storeFault struct {
+	Kind, Site byte
+	DelayMS    uint64
+}
+
+func (f storeFault) valid() bool {
+	if f == (storeFault{}) {
+		return true
+	}
+	return (f.Kind == 2 || f.Kind == 3) && f.Site >= 1 && f.Site <= 4 && (f.DelayMS == 0 || f.DelayMS == 800 || f.DelayMS == 1200 || f.DelayMS == 1600)
+}
+
 type attemptContext struct {
+	ExclusiveWaiter, DefaultDisposition bool
+	Blocked                             bool // modeled indefinite stall at A/B/C, never a live fault
+
+	Fault               storeFault
 	Bindings            obligationBindings
 	Fixture, Supervisor [32]byte
 	Numer, Denom        uint32
 }
 type attemptFrames struct{ Request, WorkerReceived, WorkerSent, Received []byte }
 type attemptCapture struct {
-	Cancel              []byte
-	Lanes               [3][]byte
-	Frames              []attemptFrames
-	Fixture, Supervisor [32]byte
-	Record              []byte
+	ClaimedSuccess                     bool // explicitly ignored
+	PublicCompletion, CapacityReleased bool
+	Cancel                             []byte
+	Lanes                              [3][]byte
+	Frames                             []attemptFrames
+	Fixture, Supervisor                [32]byte
+	Record                             []byte
 }
 
 var errAttempt = errors.New("C5B19_INCOMPLETE_ATTEMPT")
@@ -1319,74 +1344,167 @@ func (c attemptContext) elapsed(start, end, ns uint64) int {
 }
 
 type attemptReader struct {
-	ctx             attemptContext
-	control, worker evidenceLane
-	history         *snapshotHistory
-	frames          []attemptFrames
+	ctx                    attemptContext
+	control, worker        evidenceLane
+	history                *snapshotHistory
+	frames                 []attemptFrames
+	pending                *attemptFrames
+	record                 []byte
+	faultSeen, uncertain   bool
+	lastApply, requestTick uint64
 }
 
-// Submission, worker observation, and control settlement are distinct.
-// Only a matched, accepted control application advances the history.
-func (r *attemptReader) operation(kind byte, identity [32]byte) (byte, error) {
-	if len(r.frames) == 0 {
-		return 0, errAttempt
+// begin and settle are separate transitions. The worker can describe a
+// publication, but only the control lane can remove the single pending slot.
+func (r *attemptReader) begin(kind byte, id [32]byte, disposition byte) bool {
+	if len(r.frames) == 0 || r.pending != nil {
+		return false
 	}
-	f := r.frames[0]
+	f := &r.frames[0]
 	r.frames = r.frames[1:]
 	c := r.ctx
 	op, err := decodeRequest(f.Request, c.Bindings)
-	if err != nil || op.Kind != kind || (kind >= 2 && [32]byte(op.Candidate[2:34]) != identity) ||
-		(kind == 3 && ([32]byte(op.Candidate[34:66]) != identity || op.Candidate[67] != 1)) {
-		return 0, errAttempt
+	if err != nil || op.Kind != kind || !bytes.Equal(f.Request, f.WorkerReceived) {
+		return false
+	}
+	if kind == 2 && [32]byte(op.Candidate[2:34]) != id {
+		return false
+	}
+	if kind == 3 && ([32]byte(op.Candidate[34:66]) != id || op.Candidate[67] != disposition) {
+		return false
 	}
 	req, before := r.control.take(3)
 	sent, after := r.control.take(4)
-	stored, _ := r.worker.take(27)
-	reply, worker := r.worker.take(5)
-	written, writeResult := r.worker.take(6)
-	_, received := r.control.take(7)
-	applied, decision := r.control.take(8)
-	if r.control.bad || r.worker.bad || sent.SyscallResult != 397 || sent.Errno != 0 || written.SyscallResult != 98 || written.Errno != 0 ||
-		stored.Operation != req.Operation || stored.Generation != req.Generation || stored.RequestDigest != req.RequestDigest ||
-		stored.CandidateDigest != req.CandidateDigest || stored.Outcome != reply.Outcome || applied.ApplicationResult != 1 {
-		return 0, errAttempt
+	if r.control.bad || sent.SyscallResult != 397 || sent.Errno != 0 {
+		return false
 	}
 	start := capturedFramePair{Event: before, Request: f.Request}
-	publication := capturedFramePair{worker, f.WorkerReceived, f.WorkerSent}
+	if r.history.begin(start) != nil {
+		return false
+	}
+	r.pending = f
+	r.requestTick = req.Tick
+	writes := []writeResultPair{{start, after}}
+	same := func(e eventEnvelope) bool {
+		return e.Operation == req.Operation && e.Generation == req.Generation && e.RequestDigest == req.RequestDigest && e.CandidateDigest == req.CandidateDigest
+	}
+	var edge eventEnvelope
+	if c.Fault.Kind == kind {
+		edge, _ = r.worker.take(26)
+		if !same(edge) || edge.Flags != uint32(c.Fault.Site) {
+			return false
+		}
+		r.faultSeen = true
+		if c.Blocked {
+			if f.WorkerSent != nil || f.Received != nil {
+				return false
+			}
+			if edge.Flags >= 2 {
+				r.record = f.Request
+			}
+			if _, err := inspectWriteResults(writes, c.Bindings, c.Numer, c.Denom); err != nil {
+				return false
+			}
+			_, err = r.history.inspectWorkerSidecars([]workerSidecarSelection{{WorkerReceived: f.WorkerReceived}})
+			return err == nil
+		}
+	}
+	stored, _ := r.worker.take(27)
+	if !same(stored) || r.worker.bad {
+		return false
+	}
+	if c.Fault.Kind == kind && c.elapsed(edge.Tick, stored.Tick, c.Fault.DelayMS*1_000_000) < 0 {
+		return false
+	}
+	// Only the predeclared B-site uncertainty has a visible renamed but
+	// unconfirmed candidate in this finite corpus.
+	if edge.Flags >= 3 && stored.Outcome != 1 || edge.Flags == 2 && stored.Outcome == 2 {
+		return false
+	}
+	if stored.Outcome == 1 || stored.Outcome == 3 && edge.Flags == 2 {
+		r.record = f.Request
+	}
+	selection := workerSidecarSelection{WorkerReceived: f.WorkerReceived}
+	if edge.Flags == 4 {
+		if stored.Outcome != 1 || f.WorkerSent != nil || f.Received != nil {
+			return false
+		}
+	} else {
+		reply, worker := r.worker.take(5)
+		written, result := r.worker.take(6)
+		if r.worker.bad || reply.Outcome != stored.Outcome || written.SyscallResult != 98 || written.Errno != 0 {
+			return false
+		}
+		publication := capturedFramePair{worker, f.WorkerReceived, f.WorkerSent}
+		selection.WorkerSent = f.WorkerSent
+		selection.WorkerReply = &publication
+		writes = append(writes, writeResultPair{publication, result})
+	}
+	if _, err := inspectWriteResults(writes, c.Bindings, c.Numer, c.Denom); err != nil {
+		return false
+	}
+	_, err = r.history.inspectWorkerSidecars([]workerSidecarSelection{selection})
+	return err == nil
+}
+
+func (r *attemptReader) settle() byte {
+	f := r.pending
+	if f == nil || len(f.Received) != 98 || !bytes.Equal(f.Received, f.WorkerSent) {
+		return 0
+	}
+	arrival, received := r.control.take(7)
+	// This is a control-to-control bound. Worker timestamps never drive this lane.
+	if r.ctx.Fault.Kind == f.Request[304] && r.ctx.elapsed(r.requestTick, arrival.Tick, r.ctx.Fault.DelayMS*1_000_000) < 0 {
+		return 0
+	}
+	applied, decision := r.control.take(8)
 	receipt := capturedFramePair{received, f.Request, f.Received}
-	if _, err := inspectWriteResults([]writeResultPair{{start, after}, {publication, writeResult}}, c.Bindings, c.Numer, c.Denom); err != nil {
-		return 0, err
+	if r.control.bad || applied.ApplicationResult != 1 || r.history.reconcile(receivedAppliedPair{receipt, decision}) != nil {
+		return 0
 	}
-	if err := r.history.begin(start); err != nil {
-		return 0, err
+	r.pending = nil
+	r.lastApply = applied.Tick
+	if applied.Outcome != 1 {
+		r.uncertain = true
 	}
-	if err := r.history.reconcile(receivedAppliedPair{receipt, decision}); err != nil {
-		return 0, err
+	return applied.Outcome
+}
+
+func (r *attemptReader) finish(a attemptCapture, v attemptVerdict) (attemptVerdict, error) {
+	if v == invalidAttempt || !r.control.done() || !r.worker.done() || len(r.frames) != 0 || r.faultSeen != (r.ctx.Fault.Kind != 0) {
+		return invalidAttempt, errAttempt
 	}
-	_, err = r.history.inspectWorkerSidecars([]workerSidecarSelection{{f.WorkerReceived, f.WorkerSent, &publication, &receipt}})
-	return applied.Outcome, err
+	if (r.pending != nil) != (v == storagePending) || r.pending != nil && r.pending.Received != nil {
+		return invalidAttempt, errAttempt
+	}
+	if r.record == nil {
+		if len(a.Record) != 0 {
+			return invalidAttempt, errAttempt
+		}
+	} else if validateRecordForRequest(a.Record, r.record, r.ctx.Bindings) != nil {
+		return invalidAttempt, errAttempt
+	}
+	if _, err := r.history.inspect(r.record != nil, a.Record, nil); err != nil {
+		return invalidAttempt, errAttempt
+	}
+	return v, nil
 }
 
 func checkAttempt(c attemptContext, a attemptCapture) (attemptVerdict, error) {
+	if !c.ExclusiveWaiter || !c.DefaultDisposition || !c.Fault.valid() {
+		return invalidAttempt, errAttempt
+	}
+	if c.Blocked && (c.Fault.Kind == 0 || c.Fault.Site == 4 || c.Fault.DelayMS != 0) {
+		return invalidAttempt, errAttempt
+	}
+	if a.PublicCompletion || a.CapacityReleased || len(a.Cancel) > 57 {
+		return invalidAttempt, errAttempt
+	}
 	if c.Fixture == [32]byte{} || c.Supervisor == [32]byte{} || c.Fixture != a.Fixture || c.Supervisor != a.Supervisor ||
 		len(a.Frames) > 3 || len(a.Record) > 395 {
 		return invalidAttempt, errAttempt
 	}
-	if len(a.Lanes[0]) > 32768*256 {
-		return invalidAttempt, errAttempt
-	}
-	calls, results, other := 0, 0, 0
-	for raw := a.Lanes[0]; len(raw) >= 256; raw = raw[256:] {
-		switch binary.BigEndian.Uint16(raw[6:8]) {
-		case 23:
-			calls++
-		case 24:
-			results++
-		default:
-			other++
-		}
-	}
-	if calls != results || !withinControlBudget(calls, other) {
+	if !controlBudget(a.Lanes[0]) {
 		return invalidAttempt, errAttempt
 	}
 	var lanes [3]evidenceLane
@@ -1404,102 +1522,224 @@ func checkAttempt(c attemptContext, a attemptCapture) (attemptVerdict, error) {
 	if err != nil {
 		return invalidAttempt, err
 	}
-	r := attemptReader{c, lanes[0], lanes[1], history, a.Frames}
-	endpoint, _ := r.control.take(1)
-	outcome, err := r.operation(1, [32]byte{})
-	if err != nil || endpoint.Tick == 0 {
-		return invalidAttempt, errAttempt
-	}
-	verdict := preparationRefused
-	switch outcome {
-	case 2:
-		if len(a.Record) != 0 || len(a.Cancel) != 0 {
-			return invalidAttempt, errAttempt
-		}
-	case 1:
-		if !r.normal(endpoint.Tick, a.Cancel) {
-			return invalidAttempt, errAttempt
-		}
-		snapshot, err := history.inspect(true, a.Record, nil)
-		if err != nil || snapshot.LaterSubmitted || snapshot.AcceptedOutcome != 1 || snapshot.Operation.Kind != 3 {
-			return invalidAttempt, errAttempt
-		}
-		verdict = absenceRecorded
-	default:
-		return invalidAttempt, errAttempt
-	}
-	if !r.control.done() || !r.worker.done() || len(r.frames) != 0 {
-		return invalidAttempt, errAttempt
-	}
-	return verdict, nil
+	r := attemptReader{ctx: c, control: lanes[0], worker: lanes[1], history: history, frames: a.Frames}
+	return r.finish(a, r.replay(a.Cancel))
 }
 
-// Fixed wall stop or cancellation after runner confirmation. Alternate
-// races or diagnostic histories must get their own explicit verdicts.
-func (r *attemptReader) normal(endpoint uint64, cancel []byte) bool {
+const secondNS = 1_000_000_000
+
+func (r *attemptReader) cancelled(frame []byte) bool {
+	b := r.ctx.Bindings
+	return validateCancellationFrame(frame, cancelBindings{b.Attempt, b.Approval, b.Registration}) == nil
+}
+
+func (r *attemptReader) replay(cancel []byte) attemptVerdict {
 	c := r.ctx
 	take := func(k uint16) eventEnvelope { e, _ := r.control.take(k); return e }
-	const second = 1_000_000_000
+	endpoint := take(1).Tick
+	if endpoint == 0 || !r.begin(1, [32]byte{}, 0) {
+		return invalidAttempt
+	}
+	// Expiry or cancellation while preparation is outstanding closes creation
+	// even if a late confirmation follows.
+	if r.control.next() == 2 || r.control.next() == 12 {
+		if r.control.next() == 2 {
+			e := take(2)
+			if len(cancel) != 0 || e.AuxiliaryTick != endpoint || c.elapsed(endpoint, e.Tick, secondNS) < 0 {
+				return invalidAttempt
+			}
+		} else {
+			if !r.cancelled(cancel) {
+				return invalidAttempt
+			}
+			cancelAt := take(12)
+			if take(19).AuxiliaryTick != cancelAt.Tick {
+				return invalidAttempt
+			}
+		}
+		if r.control.next() == 0 {
+			return storagePending
+		}
+		if r.settle() == 0 {
+			return invalidAttempt
+		}
+		return preparationRefused
+	}
+	out := r.settle()
+	if out == 0 {
+		return invalidAttempt
+	}
+	if out != 1 {
+		if len(cancel) != 0 {
+			return invalidAttempt
+		}
+		if out == 3 {
+			return storageUncertain
+		}
+		return preparationRefused
+	}
+	if r.control.next() == 12 {
+		if !r.cancelled(cancel) {
+			return invalidAttempt
+		}
+		e := take(12)
+		if e.Tick <= r.lastApply || take(19).AuxiliaryTick != e.Tick {
+			return invalidAttempt
+		}
+		return preparationRefused
+	}
 	check := take(2)
+	if check.AuxiliaryTick != endpoint {
+		return invalidAttempt
+	}
+	if c.elapsed(endpoint, check.Tick, secondNS) >= 0 && len(cancel) == 0 {
+		return preparationRefused
+	}
 	spawn := take(9)
 	created := take(10)
 	frozen := take(11)
 	id, err := deriveProcessIdentity(c.Bindings.Attempt, created.PID, created.Sequence, created.Tick, c.Fixture)
-	owns := func(e eventEnvelope) bool { return e.PID == created.PID && e.ProcessIdentity == id }
-	if err != nil || check.AuxiliaryTick != endpoint || c.elapsed(endpoint, spawn.Tick, second) >= 0 ||
-		created.Errno != 0 || created.SyscallResult != int32(created.PID) || !owns(frozen) {
-		return false
+	if err != nil || created.Errno != 0 || created.SyscallResult != int32(created.PID) || frozen.PID != created.PID || frozen.ProcessIdentity != id || c.elapsed(endpoint, spawn.Tick, secondNS) >= 0 {
+		return invalidAttempt
 	}
-	if out, err := r.operation(2, id); err != nil || out != 1 {
-		return false
+	if c.elapsed(endpoint, created.Tick, secondNS) >= 0 {
+		if len(cancel) != 0 {
+			return invalidAttempt
+		}
+		fatal := take(18)
+		if take(19).AuxiliaryTick != fatal.Tick {
+			return invalidAttempt
+		}
+		return r.cleanup(created.PID, id, fatal.Tick, true)
 	}
-	var action, start uint64
-	if r.control.next() != 12 {
-		check = take(2)
-		start = take(13).Tick
-		take(14)
-		sent := take(15)
-		post := take(16)
-		if check.AuxiliaryTick != endpoint || sent.SyscallResult != 1 || sent.Errno != 0 || post.AuxiliaryTick != start || c.elapsed(endpoint, post.Tick, second) >= 0 {
-			return false
+	if !r.begin(2, id, 0) {
+		return invalidAttempt
+	}
+	if r.control.next() == 7 {
+		if r.settle() == 0 || c.elapsed(endpoint, r.lastApply, secondNS) >= 0 {
+			return invalidAttempt
 		}
 	}
-	if r.control.next() == 12 {
-		b := c.Bindings
-		if validateCancellationFrame(cancel, cancelBindings{b.Attempt, b.Approval, b.Registration}) != nil {
-			return false
-		}
-		action = take(12).Tick
-		anchor := start
-		if anchor == 0 {
-			anchor = endpoint
-		}
-		if c.elapsed(anchor, action, second) >= 0 {
-			return false
-		}
-	} else {
-		wall := take(17)
-		if len(cancel) != 0 || c.elapsed(start, wall.AuxiliaryTick, second) != 0 || wall.Tick != wall.AuxiliaryTick {
-			return false
-		}
-		action = wall.AuxiliaryTick
+	action, late := r.trigger(endpoint, cancel)
+	if action == 0 {
+		return invalidAttempt
 	}
 	stop := take(19)
 	if stop.AuxiliaryTick != action {
-		return false
+		return invalidAttempt
 	}
+	// A ready same-tick reply may settle only after the stop latch. A later
+	// reply can also arrive after observed absence, never as a prerequisite.
+	if r.pending != nil && r.control.next() == 7 {
+		if r.settle() == 0 || r.lastApply != stop.Tick {
+			return invalidAttempt
+		}
+	}
+	return r.cleanup(created.PID, id, action, late)
+}
+
+func (r *attemptReader) trigger(endpoint uint64, cancel []byte) (uint64, bool) {
+	c := r.ctx
+	take := func(k uint16) eventEnvelope { e, _ := r.control.take(k); return e }
+	var start uint64
+	if r.control.next() == 2 {
+		if r.pending != nil || r.uncertain {
+			return 0, false
+		}
+		check := take(2)
+		if check.AuxiliaryTick != endpoint {
+			return 0, false
+		}
+		if r.control.next() != 18 {
+			start = take(13).Tick
+			take(14)
+			sent := take(15)
+			post := take(16)
+			if sent.SyscallResult != 1 || sent.Errno != 0 || post.AuxiliaryTick != start || c.elapsed(endpoint, start, secondNS) >= 0 {
+				return 0, false
+			}
+			if c.elapsed(endpoint, post.Tick, secondNS) >= 0 {
+				if len(cancel) != 0 {
+					return 0, false
+				}
+				return take(18).Tick, true
+			}
+		}
+	}
+	switch r.control.next() {
+	case 12:
+		if !r.cancelled(cancel) {
+			return 0, false
+		}
+		e := take(12)
+		anchor := start
+		if start == 0 {
+			anchor = endpoint
+		}
+		if r.pending == nil && e.Tick <= r.lastApply {
+			return 0, false
+		}
+		if c.elapsed(anchor, e.Tick, secondNS) >= 0 {
+			return 0, false
+		}
+		return e.Tick, false
+	case 18:
+		fatal := take(18)
+		if len(cancel) != 0 || start != 0 || (!r.uncertain && c.elapsed(endpoint, fatal.Tick, secondNS) < 0) {
+			return 0, false
+		}
+		return fatal.Tick, c.elapsed(endpoint, fatal.Tick, secondNS) > 0
+	case 17:
+		wall := take(17)
+		if len(cancel) != 0 || start == 0 || c.elapsed(start, wall.AuxiliaryTick, secondNS) != 0 || wall.Tick < wall.AuxiliaryTick {
+			return 0, false
+		}
+		return wall.AuxiliaryTick, wall.Tick != wall.AuxiliaryTick
+	}
+	return 0, false
+}
+
+func (r *attemptReader) cleanup(pid uint32, id [32]byte, action uint64, late bool) attemptVerdict {
+	c := r.ctx
+	take := func(k uint16) eventEnvelope { e, _ := r.control.take(k); return e }
+	owns := func(e eventEnvelope) bool { return e.PID == pid && e.ProcessIdentity == id }
 	// A zero-return wait for the exact child is the only supported live
 	// observation. Terminal or failed waits can never license the latch.
 	probe := take(23)
 	live := take(24)
-	if !owns(probe) || !owns(live) || live.SyscallResult != 0 || live.Errno != 0 || live.WaitStatus != 0 {
-		return false
+	if !owns(probe) || !owns(live) {
+		return invalidAttempt
+	}
+	if live.SyscallResult == -1 && live.Errno == 10 {
+		return custodyFailure
+	}
+	if live.SyscallResult == int32(pid) && live.Errno == 0 && live.WaitStatus == 0 {
+		absence := take(25)
+		if !owns(absence) || absence.Tick != live.Tick {
+			return invalidAttempt
+		}
+		return r.terminal(id, late || c.elapsed(action, absence.Tick, 1_200_000_000) > 0, naturalAbsence)
+	}
+	if live.SyscallResult != 0 || live.Errno != 0 || live.WaitStatus != 0 {
+		return invalidAttempt
 	}
 	latch := take(20)
 	call := take(21)
 	result := take(22)
-	if !owns(latch) || !owns(call) || !owns(result) || result.SyscallResult != 0 || result.Errno != 0 {
-		return false
+	if !owns(latch) || !owns(call) || !owns(result) {
+		return invalidAttempt
+	}
+	verdict := absenceRecorded
+	expected := uint32(9)
+	switch {
+	case result.SyscallResult == 0 && result.Errno == 0:
+	case result.SyscallResult == -1 && result.Errno == 3:
+		verdict = custodyFailure
+		expected = 0
+	case result.SyscallResult == -1 && result.Errno == 4:
+		verdict = signalUncertain
+	default:
+		return invalidAttempt
 	}
 	var status eventEnvelope
 	previous := live.Tick
@@ -1507,7 +1747,7 @@ func (r *attemptReader) normal(endpoint uint64, cancel []byte) bool {
 		wait := take(23)
 		status = take(24)
 		if !withinControlBudget(pairs, 0) || !owns(wait) || !owns(status) || status.Errno != 0 || c.elapsed(previous, wait.Tick, 1_000_000) < 0 {
-			return false
+			return invalidAttempt
 		}
 		if status.SyscallResult != 0 {
 			break
@@ -1515,12 +1755,42 @@ func (r *attemptReader) normal(endpoint uint64, cancel []byte) bool {
 		previous = status.Tick
 	}
 	absence := take(25)
-	if !owns(absence) || status.SyscallResult != int32(created.PID) || status.Errno != 0 ||
-		status.WaitStatus != 9 || c.elapsed(latch.Tick, absence.Tick, second) > 0 || c.elapsed(stop.AuxiliaryTick, absence.Tick, 1_200_000_000) > 0 {
-		return false
+	if !owns(absence) || status.SyscallResult != int32(pid) || status.Errno != 0 || status.WaitStatus != expected || absence.Tick != status.Tick {
+		return invalidAttempt
 	}
-	out, err := r.operation(3, id)
-	return err == nil && out == 1
+	return r.terminal(id, late || c.elapsed(latch.Tick, absence.Tick, secondNS) > 0 || c.elapsed(action, absence.Tick, 1_200_000_000) > 0, verdict)
+}
+
+func (r *attemptReader) terminal(id [32]byte, late bool, verdict attemptVerdict) attemptVerdict {
+	c := r.ctx
+	if r.pending != nil {
+		if r.control.next() == 0 && (c.Fault.Site == 4 || c.Blocked) {
+			return storagePending
+		}
+		if r.settle() == 0 {
+			return invalidAttempt
+		}
+	}
+	disposition := byte(1)
+	if late {
+		disposition = 2
+	}
+	if !r.begin(3, id, disposition) {
+		return invalidAttempt
+	}
+	if c.Fault.Kind == 3 && (c.Fault.Site == 4 || c.Blocked) {
+		return storagePending
+	}
+	if r.settle() == 0 {
+		return invalidAttempt
+	}
+	if disposition == 2 {
+		return timingViolation
+	}
+	if r.uncertain {
+		return storageUncertain
+	}
+	return verdict
 }
 
 func (l *evidenceLane) next() uint16 {
@@ -1532,4 +1802,28 @@ func (l *evidenceLane) next() uint16 {
 
 func withinControlBudget(pairs, other int) bool {
 	return pairs >= 0 && pairs <= 6999 && other >= 0 && other <= 512 && 2*pairs+other <= 32768
+}
+
+func controlBudget(lane []byte) bool {
+	if len(lane) == 0 || len(lane)%256 != 0 {
+		return false
+	}
+	if len(lane) > 32768*256 {
+		return false
+	}
+	calls, results, other := 0, 0, 0
+	for raw := lane; len(raw) >= 256; raw = raw[256:] {
+		switch binary.BigEndian.Uint16(raw[6:8]) {
+		case 23:
+			calls++
+		case 24:
+			results++
+		default:
+			other++
+		}
+	}
+	if calls != results || !withinControlBudget(calls, other) {
+		return false
+	}
+	return true
 }

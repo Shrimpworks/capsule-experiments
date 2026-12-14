@@ -3745,3 +3745,69 @@ func TestTransportLanesFullPermutationAndDiagnosticValues(t *testing.T) {
 	}
 	checkTransportLaneInputs(t, permuted, true)
 }
+
+// These D3 simulation expectations are separate from the frozen event ABI.
+// A budget fit is not a well-formed lifecycle or a timing verdict.
+func TestD1FullTraceBudgets(t *testing.T) {
+	c, a := syntheticAttempt(t, false)
+	for i, max := range []int{32768, 1024, 64} {
+		raw := bytes.Repeat(a.Lanes[i][:256], max+1)
+		for j := 0; j <= max; j++ {
+			binary.BigEndian.PutUint64(raw[j*256+8:], uint64(j+1))
+		}
+		if validateLaneEnvelope(raw[:max*256], byte(i+1), 1, c.Bindings, c.Numer, c.Denom) != nil {
+			t.Fatalf("lane %d full", i+1)
+		}
+		if validateLaneEnvelope(raw, byte(i+1), 1, c.Bindings, c.Numer, c.Denom) == nil {
+			t.Fatalf("lane %d overflow", i+1)
+		}
+	}
+	sample := func(kind byte) []byte {
+		for r := a.Lanes[0]; len(r) > 0; r = r[256:] {
+			if r[7] == kind {
+				return bytes.Clone(r[:256])
+			}
+		}
+		t.Fatal("missing sample")
+		return nil
+	}
+	pair := append(sample(23), sample(24)...)
+	raw := append(bytes.Repeat(pair, 6999), bytes.Repeat(sample(1), 512)...)
+	if len(raw) != 14510*256 || !controlBudget(raw) {
+		t.Fatal("6999 pairs + 512 events must fit")
+	}
+	for _, extra := range [][]byte{pair, sample(1), sample(24), {1}} {
+		if controlBudget(append(raw, extra...)) {
+			t.Fatal("excess events accepted")
+		}
+	}
+}
+
+func TestD1Readiness(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []pollObservation
+		want   bool
+	}{
+		{"consume once", []pollObservation{waitZero, cancelReady, waitZero, replyReady, waitZero, elapsedMillisecond, waitZero}, true},
+		{"duplicate cancel", []pollObservation{cancelReady, cancelReady}, false},
+		{"duplicate reply", []pollObservation{replyReady, replyReady}, false},
+		{"consumed EOF", []pollObservation{cancelEOF, replyEOF, elapsedMillisecond}, true},
+		{"EOF reuse", []pollObservation{cancelEOF, cancelReady}, false},
+		{"error reuse", []pollObservation{replyError, replyReady}, false},
+		{"EOF is not pacing", []pollObservation{waitZero, replyEOF, waitZero}, false},
+		{"unpaced", []pollObservation{waitZero, waitZero}, false},
+		{"stale readiness", []pollObservation{replyReady, waitZero, waitZero}, false},
+		{"interrupt then resample", []pollObservation{waitZero, interrupted, resampled, elapsedMillisecond, waitZero}, true},
+		{"no resample", []pollObservation{interrupted, replyReady}, false},
+		{"interrupt cannot advance time", []pollObservation{waitZero, interrupted, resampled, waitZero}, false},
+		{"unterminated", []pollObservation{interrupted}, false},
+		{"storm", interruptStorm(513), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if validPollScript(tc.events) != tc.want {
+				t.Fatal(tc.name)
+			}
+		})
+	}
+}
