@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>OfflineFixture</key>
+	<dict>
+		<key>register</key>
+		<string>org.capsule.c5b19.e11111111111111111111111111111111</string>
+		<key>sandbox</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

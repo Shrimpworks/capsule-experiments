@@ -1,0 +1,112 @@
+#!/bin/sh
+set -eu
+export GOTOOLCHAIN=go1.25.13 GOPROXY=off GOENV=off GOWORK=off GOFLAGS=
+umask 077
+[ "$#" = 0 ] || exit 64
+out=$(scripts/build.sh)
+echo "Offline tests $out"
+"$out/handoff"
+sh -n scripts/run.sh
+export C519_TRACES="$out/traces"
+mkdir "$C519_TRACES"
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys,json
+out=Path(sys.argv[1])
+d=json.load(open('inputs/ORIGINS.json'))['d3']
+for name in ('sim3.py','replay.go','mut3.py','edits.json'):
+    (out/name).write_text(d['drivers'][name])
+(out/'d3.json').write_text(json.dumps({'Replace':{str(Path.cwd()/'tests/d3_test.go'):str(out/'replay.go')}}))
+PY
+go test -count=1 ./...
+go test -race -count=1 ./...
+go vet ./...
+go build ./...
+go vet -tags c519archive ./source/bridge
+go build -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge
+clang -std=c11 -Wall -Wextra -Werror -DC519_CLOCK_TEST inputs/clock.c -o "$out/clock"
+"$out/clock"
+for unit in supervisor protocol clock; do
+  clang -std=c11 -Wall -Wextra -Werror -c "inputs/$unit.c" -o "$out/$unit.o"
+done
+clang -std=c11 -Wall -Wextra -Werror -DC519_SIM inputs/supervisor.c inputs/clock.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/simulation"
+python3 -I - "$out" <<'PY'
+import pathlib,re,subprocess,sys
+vector=bytes.fromhex(re.search(r'"(43353139[0-9a-f]+)"',pathlib.Path("source/store/store_test.go").read_text())[1])
+for fault in ("changedCHLD","autoReap","competingWaiter","changedAfterProbe","changedAtReap"):
+ subprocess.run([pathlib.Path(sys.argv[1])/"simulation",fault,"0","0","0","0"],input=vector[8:248],check=True,timeout=10)
+print("PASSED custody refusals")
+PY
+python3 "$out/sim3.py" "$out/simulation" "$C519_TRACES"
+go test -count=1 -overlay "$out/d3.json" -run '^TestD3Replay$' ./tests
+python3 "$out/mut3.py" "$out"
+# Keep the accepted D3 traces untouched. Change only the fake cancel
+# arrival in a private simulation to match the harness delivery schedule.
+sed 's/if (scenario("startTie")) sim.cancel_at=sim.now;/if (scenario("cancel")) sim.cancel_at=12000001;/' inputs/supervisor.c >"$out/delayed.c"
+clang -std=c11 -Wall -Wextra -Werror -DC519_SIM -DC519_AUDIT_TEST -Iinputs "$out/delayed.c" inputs/clock.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/delayed"
+python3 -I - "$out" <<'PY'
+import re
+import subprocess,sys,pathlib
+out=pathlib.Path(sys.argv[1])
+root=out/'snapshot'
+root.mkdir()
+import os
+classified=positive=0
+for path in sorted((out/'traces').iterdir()):
+ name,k,s,ms,blocked,want=path.name.split('-')
+ if name=='tie': case=k+'-'+chr(64+int(s))+'-'+ms
+ elif name[0] in 'EF' and name[1:].isdigit(): case='0-'+name[0]+'-'+name[1:]
+ elif name in ('normal','cancel','refusal','pending','esrch','lost'): case=name if name=='cancel' else 'normal'
+ else: continue
+ raw=path.read_bytes()
+ if name in ('normal','cancel'):
+  vector=bytes.fromhex(re.search(r'"(43353139[0-9a-f]+)"',pathlib.Path("source/store/store_test.go").read_text())[1])
+  raw=subprocess.run([out/'delayed',name,'0','0','0','0'],input=vector[8:248],capture_output=True,timeout=10,check=True).stdout
+ blocks=[]
+ for i in range(17):
+  n=int.from_bytes(raw[:4],'big')
+  blocks.append(raw[4:4+n])
+  raw=raw[4+n:]
+ observations=bytes([15,1,1,1])+bytes(24)
+ if name in ('normal','cancel'):
+  assert len(raw)==32 and int.from_bytes(raw[:4],'big')==28
+  observations=raw[4:]
+  raw=b''
+ assert not raw
+ for j,(lane,size) in enumerate([('control',32768),('worker',1024)]):
+  requests=blocks[5+j::4]
+  replies=blocks[8-j::4]
+  cancel=blocks[3] if not j else b''
+  trailer=(len(blocks[j])//256).to_bytes(4,'big')+bytes([sum(map(bool,requests)),sum(map(bool,replies)),bool(cancel),0])
+  (root/lane).write_bytes(blocks[j].ljust(size*256,b'\0')+b''.join(q.ljust(397,b'\0') for q in requests)+b''.join(r.ljust(98,b'\0') for r in replies)+cancel.ljust(57,b'\0')+trailer)
+ # Replace D3's synthetic pre-run harness timestamp with post-reap time.
+ last=max(int.from_bytes(l[i+16:i+24],'big') for l in blocks[:2] for i in range(0,len(l),256))+1
+ last=max(last,int.from_bytes(observations[20:28],'big')+1)
+ blocks[2]=blocks[2][:16]+last.to_bytes(8,'big')+blocks[2][24:]
+ (root/'harness').write_bytes(blocks[2])
+ if blocks[4]: (root/'record').write_bytes(blocks[4])
+ elif (root/'record').exists(): (root/'record').unlink()
+ def be(x,n):return x.to_bytes(n,'big')
+ last=int.from_bytes(blocks[2][16:24],'big')
+ custody=be(41,4)+be(1,8)+be(last,8)+be(41,4)+bytes(24)
+ custody+=(be(12000001,8)+be(57,4) if case=='cancel' else bytes(12))+bytes(4)
+ st=root.stat()
+ origin=be(st.st_dev&0xffffffff,8)+be(st.st_ino,8)+be(1,8)
+ proof=be(41,4)+origin[:16]+observations
+ (root/'inventory').write_bytes(b'synthetic')
+ (root/'origin').write_bytes(origin)
+ (root/'supervision').write_bytes(proof)
+ (root/'custody').write_bytes(custody)
+ observed=case.encode().ljust(16,b'\0')+bytes([44])+bytes(31)+bytes([55])+bytes(31)+bytes([1])
+ (root/'observed').write_bytes(observed)
+ probe=subprocess.run([out/'v2-replay',case,'classify'],cwd=root,timeout=15,capture_output=True)
+ assert probe.returncode==1 and ('classification='+want+' ').encode() in probe.stdout,(name,case,want,probe.stdout,probe.stderr)
+ classified+=1
+ if name not in ('normal','cancel'): continue
+ positive+=1
+ import hashlib
+ (root/'record.digest').write_bytes(hashlib.sha256(blocks[4]).digest())
+ subprocess.run([out/'v2-replay',case,'offline'],cwd=root,timeout=90,check=True)
+assert positive==2 and classified==46
+print("PASSED 46 inherited classifications")
+PY
