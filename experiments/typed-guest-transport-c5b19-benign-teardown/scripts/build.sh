@@ -25,7 +25,16 @@ def array(data): return '{'+','.join(map(str,data))+'}'
 (out/'fixed.go').write_text('package main\nvar fixed=[240]byte'+array(raw[8:248])+'\n')
 PY
 go list -deps -json -tags c519archive ./source/bridge >"$out/bridge-deps"
-go build -ldflags=-buildid= -trimpath -buildvcs=false -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge
+# Preserve the exact generated cgo units from the build under review.
+# Force regeneration rather than depending on cache-hit artifacts.
+go build -a -work -ldflags=-buildid= -trimpath -buildvcs=false -tags c519archive -buildmode=c-archive -o "$out/d2.a" ./source/bridge 2>"$out/work.log" || { cat "$out/work.log" >&2; exit 1; }
+rt=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/lib/darwin
+[ "$(clang -print-resource-dir)/lib/darwin" = "$rt" ]
+lib="$rt/libclang_rt.asan_osx_dynamic.dylib"
+[ ! -L "$lib" ] && [ -f "$lib" ] || exit 1
+echo "fe1e17021123184ac0380808606a7cce00ad657158d2d4f62916970df1e8eaef  $lib" | shasum -a 256 -c - >&2
+shasum -a 256 "$lib" "$rt/libclang_rt.osx.a" >"$out/sanitizer-runtime"
+nm -u "$lib" >"$out/sanitizer-imports"
 compile() { clang -std=c11 -Wall -Wextra -Werror -I"$out" "$@"; }
 native() {
   suffix=$1
@@ -35,7 +44,13 @@ native() {
   compile "$@" -Wl,-S -DC519_SUPERVISOR inputs/harness.c inputs/clock.c inputs/protocol.c "$out/d2.a" -framework CoreFoundation -framework Security -o "$out/supervisor$suffix"
 }
 native ''
-native .asan -fsanitize=address,undefined -fno-omit-frame-pointer
+# Link the same runtime explicitly without clang's sibling search path.
+native .asan -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-link-runtime "-Wl,-rpath,$rt" "$lib"
+for image in fixture supervisor harness; do
+  paths=$(otool -l "$out/$image.asan" | awk '/cmd LC_RPATH/{getline;getline;print $2}')
+  [ "$paths" = "$rt" ]
+  otool -L "$out/$image.asan" | grep -F '@rpath/libclang_rt.asan_osx_dynamic.dylib ' >/dev/null
+done
 sed 's/^package oracle$/package main/' tests/oracle.go >"$out/oracle.go"
 cat >"$out/main.go" <<'GO'
 package main
@@ -58,6 +73,8 @@ func read(name string,n int) []byte {
  defer f.Close()
  s,err:=f.Stat()
  require(err==nil && s.Mode().IsRegular() && s.Size()==int64(n))
+ st:=s.Sys().(*syscall.Stat_t)
+ require(st.Nlink==1 && st.Uid==uint32(os.Geteuid()) && st.Mode&07777==0600)
  b,err:=io.ReadAll(io.LimitReader(f,int64(n+1)))
  require(err==nil && len(b)==n)
  return b
@@ -97,10 +114,14 @@ func stall(raw []byte,edge byte,ms uint64,n,d uint32) bool {
  x,y:=bits.Mul64(ms*1000000,uint64(d))
  return hi>x || hi==x && lo>=y
 }
+// Only the offline replay build substitutes simulated custody assumptions.
+// Linked waiter exclusion remains unapproved for both native configurations.
+const synthetic = false
+const linkedWaiterReviewed = false
 func verify() bool {
  require(len(os.Args)==3)
  id:=os.Args[1]
- c:=attemptContext{ExclusiveWaiter:true,DefaultDisposition:true,Fixture:fixture,Supervisor:supervisor}
+ c:=attemptContext{Fixture:fixture,Supervisor:supervisor}
  require(binary.Read(bytes.NewReader(fixed[:]),binary.BigEndian,&c.Bindings)==nil)
  var edge byte
  var delay uint64
@@ -115,8 +136,20 @@ func verify() bool {
   }
  }
  fd,err:=syscall.Open("attempt",syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW,0)
- require(err==nil && syscall.Fchdir(fd)==nil)
+ require(err==nil)
  defer syscall.Close(fd)
+ var directory,anchor syscall.Stat_t
+ require(syscall.Fstat(0,&anchor)==nil)
+ require(syscall.Fstat(fd,&directory)==nil && directory.Mode&07777==0700 && directory.Uid==uint32(os.Geteuid()))
+ require(directory.Dev==anchor.Dev && directory.Ino==anchor.Ino && syscall.Fchdir(0)==nil)
+ origin:=read("origin",24)
+ u32:=binary.BigEndian.Uint32
+ u64:=binary.BigEndian.Uint64
+ require(u64(origin)==uint64(uint32(directory.Dev)) && u64(origin[8:])==directory.Ino)
+ proof:=read("supervision",48)
+ require(bytes.Equal(proof[4:20],origin[:16]))
+ c.DefaultDisposition=proof[20]==15
+ c.ExclusiveWaiter=synthetic || linkedWaiterReviewed
  observed:=read("observed",81)
  var name [16]byte
  require(len(id)<=16)
@@ -132,13 +165,21 @@ func verify() bool {
  if edge!=0 { require(stall(a.Lanes[0],edge,delay,c.Numer,c.Denom)) }
  a.Record=read("record",395)
  v,err:=checkAttempt(c,a)
- fmt.Printf("classification=%d error=%v\n",v,err)
+ // Synthetic adverse cases assert the classification independently of admission.
+ if synthetic && os.Args[2]=="manual" {fmt.Printf("classification=%d error=%v\n",v,err);return false}
  raw:=read("custody",64)
- u32:=binary.BigEndian.Uint32
- u64:=binary.BigEndian.Uint64
  pid:=u32(raw)
  start,last:=u64(raw[4:]),u64(raw[12:])
  require(pid>0 && pid<=2147483647 && start>0 && last>=start && last<=u64(h[16:]))
+ require(u32(proof)==pid && bytes.Equal(proof[20:24],[]byte{15,1,1,1}))
+ before,endpoint,shutdown,eof:=u64(origin[16:]),u64(proof[24:]),u64(proof[32:]),u64(proof[40:])
+ require(before>0 && before<=start && before<=endpoint && endpoint==u64(a.Lanes[0][16:]))
+ require(endpoint<=shutdown && shutdown<=eof && eof<=last && c.Numer>0 && c.Denom>0)
+ hi,lo:=bits.Mul64(eof-shutdown,uint64(c.Numer))
+ require(hi==0 && lo<=2000000000*uint64(c.Denom))
+ for _,p:=range a.Lanes[:2] {
+  require(len(p)>=256 && u64(p[len(p)-240:])<=eof)
+ }
  require(u32(raw[20:])==pid && u32(raw[24:])==0 && u32(raw[28:])==0)
  require(bytes.Equal(raw[32:48],make([]byte,16)) && u32(raw[60:])==0)
  if id=="cancel" {
@@ -154,10 +195,11 @@ func verify() bool {
 }
 func main(){
  done:=make(chan bool,1)
- timer:=time.NewTimer(9*time.Second)
+ deadline:=time.Now().Add(9*time.Second)
+ timer:=time.NewTimer(time.Until(deadline))
  go func(){defer func(){if recover()!=nil {done<-false}}();done<-verify()}()
- select {case ok:=<-done: if ok{return};case <-timer.C:}
- fmt.Fprintln(os.Stderr,"BLOCKED preserve attempt for manual review")
+ select {case ok:=<-done: if !time.Now().Before(deadline){os.Exit(124)};if ok{return};case <-timer.C: os.Exit(124)}
+ // Never wait on an inherited diagnostic descriptor on the timeout path.
  os.Exit(1)
 }
 GO
@@ -178,8 +220,29 @@ CGO_ENABLED=0 go list -deps -json "$@" >"$out/oracle-deps"
 CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle" "$@"
 CGO_ENABLED=0 go build -ldflags=-buildid= -trimpath -buildvcs=false -o "$out/oracle.asan" "$out/oracle.go" "$out/fixed.asan.go" "$out/main.go"
 python3 -I - "$out" <<'PY'
-import hashlib,pathlib,sys
+import hashlib,pathlib,sys,json
 out=pathlib.Path(sys.argv[1])
+work=pathlib.Path((out/'work.log').read_text().splitlines()[0].removeprefix('WORK='))
+if not work.is_absolute() or not work.is_dir(): raise SystemExit("missing retained build")
+units=sorted(p for p in work.glob('b*/*') if p.suffix in ('.go','.h','.c','.s','.S') and p.is_file())
+if not any(p.name=='bridge.cgo1.go' for p in units): raise SystemExit("missing cgo bridge")
+def sha(b): return hashlib.sha256(b).hexdigest()
+def normalized(p):
+ return p.read_bytes().replace(str(work).encode(),b'$WORK').replace(str(pathlib.Path.cwd()).encode(),b'$SRC')
+(out/'generated.raw').write_text(''.join(sha(p.read_bytes())+'  '+str(p)+'\n' for p in units))
+(out/'generated.normalized').write_text(''.join(sha(normalized(p))+'  '+str(p.relative_to(work))+'\n' for p in units))
+files={}
+for lane in ('bridge','oracle'):
+ text=(out/(lane+'-deps')).read_text().strip()
+ while text:
+  pkg,n=json.JSONDecoder().raw_decode(text)
+  text=text[n:].lstrip()
+  if pkg.get('Standard'):
+   for field in ('GoFiles','CgoFiles','CFiles','HFiles','SFiles','SysoFiles','EmbedFiles'):
+    for name in pkg.get(field,[]):
+     files[pkg['ImportPath']+'/'+name]=sha((pathlib.Path(pkg['Dir'])/name).read_bytes())
+if not any(k.startswith('runtime/') for k in files): raise SystemExit("no Go runtime inventory")
+(out/'go-inputs').write_text(''.join(files[k]+'  '+k+'\n' for k in sorted(files)))
 paths=sorted([pathlib.Path(p) for p in ("PLAN.md","go.mod")]+[p for folder in ("inputs","scripts","source","tests") for p in pathlib.Path(folder).rglob("*") if p.is_file()])
 expected="""PLAN.md go.mod inputs/ORIGINS.json inputs/fixture.c inputs/harness.c inputs/clock.c inputs/clock.h inputs/supervisor.c inputs/protocol.c inputs/protocol.h inputs/bridge.h source/bridge/bridge.go source/store/store.go source/store/store_test.go tests/model_test.go tests/oracle.go tests/oracle_test.go scripts/build.sh scripts/check.sh scripts/run.sh"""
 if paths!=sorted(map(pathlib.Path,expected.split())) or any(q.is_symlink() for p in paths for q in [p,*p.parents]):

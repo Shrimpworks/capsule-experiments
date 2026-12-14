@@ -47,6 +47,7 @@ static bool watchdog(Custody *c,pid_t observed,int elapsed7,pid_t waited,bool ex
 #include "bindings.h"
 #endif
 #ifdef C519_SUPERVISOR
+static bool fixture_unchanged(void);
 #include "supervisor.c"
 #endif
 
@@ -68,6 +69,7 @@ static int mock_stat(int fd,struct stat *s) {
     if (fd==3 && admission_fault==3) s->st_mode|=0020;
     if (fd==5 && admission_fault==4) s->st_flags=0;
     if (fd==5 && admission_fault==5) s->st_mode|=0200;
+    if (fd==4 && admission_fault==9) s->st_flags=0;
     return 0;
 }
 static int mock_lookup(const char *name,struct stat *s) {
@@ -103,13 +105,14 @@ static bool same(const struct stat *a,const struct stat *b) {
 static bool image(const char *name,uint8_t digest[32],struct stat *s) {
     int fd=open(name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
     if (fd<3 || fstat(fd,s) || !S_ISREG(s->st_mode) || s->st_nlink!=1 ||
-        s->st_uid!=geteuid() || (s->st_mode&07777)!=0500 ||
+        s->st_uid!=geteuid() || (s->st_mode&07777)!=0500 || !(s->st_flags&UF_IMMUTABLE) ||
         s->st_size<=0 || s->st_size>67108864) return false;
     uint8_t *bytes=malloc(s->st_size);
     struct stat after;
     bool ok=bytes && read(fd,bytes,s->st_size)==s->st_size &&
             CC_SHA256(bytes,(CC_LONG)s->st_size,digest) &&
-            !lstat(name,&after) && same(s,&after) && after.st_size==s->st_size;
+            !lstat(name,&after) && same(s,&after) && after.st_size==s->st_size &&
+            after.st_mode==s->st_mode && after.st_flags==s->st_flags;
     free(bytes);
     return !close(fd) && ok;
 }
@@ -141,7 +144,26 @@ static bool matches(Inventory *inv,const char *id,char **env,const uint8_t *deci
     return decision && size==32 && !*env && inventory_digest(inv,id,digest) &&
            !memcmp(decision,digest,32);
 }
+#ifndef C519_TEST
+#include <sys/sysctl.h>
+static bool host_matches(void) {
+    char build[64]={0},version[64]={0},arch[64]={0};
+    size_t b=sizeof build,v=sizeof version,a=sizeof arch;
+    struct stat st;
+    // Exclude a sibling library ahead of the pinned toolchain runtime.
+    return lstat("libclang_rt.asan_osx_dynamic.dylib",&st)<0 && errno==ENOENT &&
+        !sysctlbyname("kern.osversion",build,&b,NULL,0) && b==sizeof "25G83" &&
+        !memcmp(build,"25G83",b) &&
+        !sysctlbyname("kern.osproductversion",version,&v,NULL,0) && v==sizeof "26.6.2" &&
+        !memcmp(version,"26.6.2",v) &&
+        !sysctlbyname("hw.machine",arch,&a,NULL,0) && a==sizeof "arm64" &&
+        !memcmp(arch,"arm64",a);
+}
+#else
+static bool host_matches(void) { return admission_fault!=10; }
+#endif
 static bool inspect_receipt(Inventory *inv,const char *id,char **env) {
+    if (!host_matches()) return false;
     const char *names[]={"fixture","supervisor","harness","oracle"};
     int root=open(".",O_DIRECTORY|O_CLOEXEC);
     if (!private_dir(root,&inv->root) || close(root) || !getcwd(inv->path,sizeof inv->path) ||
@@ -164,7 +186,35 @@ static bool attest(Inventory *inv,const char *id,char **env) {
     return inspect_receipt(inv,id,env) && gate4_released;
 }
 #ifndef C519_TEST
+static bool unchanged(const Inventory *inv,const char *name,unsigned index) {
+    uint8_t hash[32];
+    struct stat s,root;
+    return host_matches() && !stat(".",&root) && same(&root,&inv->root) &&
+        image(name,hash,&s) && same(&s,&inv->files[index]) &&
+        !memcmp(hash,inv->digest[index],32);
+}
 #ifdef C519_SUPERVISOR
+static const Inventory *deployment;
+static bool fixture_unchanged(void) {
+    return deployment && unchanged(deployment,"fixture",0);
+}
+// Local post-custody observations only. No fields enter the frozen transport.
+static bool save_supervision(const struct stat *attempt) {
+    if (ctl.custody || !ctl.absent) return false;
+    uint8_t raw[48]={0};
+    be(raw,getpid(),4);
+    be(raw+4,(uint32_t)attempt->st_dev,8);
+    be(raw+12,attempt->st_ino,8);
+    raw[20]=ctl.guard_checks;
+    raw[21]=ctl.reply_eof;
+    raw[22]=ctl.signalled;
+    raw[23]=ctl.absent;
+    be(raw+24,ctl.endpoint,8);
+    be(raw+32,ctl.shutdown_tick,8);
+    be(raw+40,ctl.eof_tick,8);
+    int fd=openat(3,"supervision",O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|O_WRONLY,0600);
+    return fd>=0 && write(fd,raw,sizeof raw)==sizeof raw && !fsync(fd) && !close(fd);
+}
 int main(int argc,char **argv,char **env) {
     Case test;
     Inventory inv;
@@ -177,7 +227,10 @@ int main(int argc,char **argv,char **env) {
     memcpy(f.supervisor,inv.digest[1],32);
     memset(f.operations[0],12,16);
     memset(f.operations[1],13,16);
-    _exit(c519_supervise(&f,3,4,5,6));
+    deployment=&inv;
+    int result=c519_supervise(&f,3,4,5,6);
+    if (!save_supervision(&a)) result=1;
+    _exit(result);
 }
 #else
 static bool exclusive(void) {
@@ -243,7 +296,13 @@ static bool reap(pid_t child, Clock *clock,uint64_t start,bool *contained,int wr
         number(custody+28,w==child?status:0,4);
         if (w<0 && error==EINTR) continue;
         if (w==child) {
+            if (!exclusive()) return false;
             *contained=true;
+#ifndef C519_TEST
+            uint64_t observed=continuous_tick();
+            if (!sample_tick(clock,observed)) return false;
+            number(custody+12,observed,8);
+#endif
             return !delivery_failed && !cancel && !c.attempted && WIFEXITED(status) && WEXITSTATUS(status)==0;
         }
         if (w!=0) return false;
@@ -288,7 +347,7 @@ int main(void) {
     assert(inspect_receipt(&measured,"normal",env));
     assert(!attest(&measured,"normal",env));
     assert(!inspect_receipt(&measured,"normal",dirty));
-    for (admission_fault=1;admission_fault<=8;admission_fault++) {
+    for (admission_fault=1;admission_fault<=10;admission_fault++) {
         assert(!inspect_receipt(&measured,"normal",env));
         assert(!attest(&measured,"normal",env));
     }
@@ -356,12 +415,22 @@ int main(int argc,char **argv,char **env) {
     }
     char *args[]={"supervisor",argv[1],NULL},*empty[]={NULL};
     pid_t child;
-    if (posix_spawn(&child,"./supervisor",&acts,&attr,args,empty) || child<=0) return 1;
+    if (!unchanged(&inv,"supervisor",1) || !exclusive()) return 1;
+    uint64_t before=continuous_tick();
+    if (!before || posix_spawn(&child,"./supervisor",&acts,&attr,args,empty) || child<=0) return 1;
     uint64_t start=continuous_tick();
     bool ok=release_sources(copies,pipefd[0]),contained=false;
     if (!sample_tick(&clock,start)) ok=false;
     ok=reap(child,&clock,start,&contained,pipefd[1],test.cancel) && ok;
     if (close(pipefd[1])) ok=false;
+    // Separate harness observation of the original directory and spawn window.
+    uint8_t origin[24];
+    number(origin,(uint32_t)run.st_dev,8);
+    number(origin+8,run.st_ino,8);
+    number(origin+16,before,8);
+    int descriptor=create_file(dir,"origin");
+    if (descriptor<0 || write(descriptor,origin,sizeof origin)!=sizeof origin ||
+        fsync(descriptor) || close(descriptor)) ok=false;
     int report=create_file(dir,"custody");
     if (report<0 || write(report,custody,sizeof custody)!=sizeof custody ||
         fsync(report) || close(report)) ok=false;
@@ -384,10 +453,10 @@ int main(int argc,char **argv,char **env) {
     CC_SHA256(fixed.bytes,240,slot+40);
     if (write(log,slot,256)!=256 || close(log) ||
         dprintf(meta,"%d %llu %d\n",child,(unsigned long long)start,ok)<0 || close(meta)) ok=false;
-    uint8_t hash[32];
-    if (!image("oracle",hash,&check) || !same(&check,&inv.files[3]) ||
-        memcmp(hash,inv.digest[3],32)) return 1;
+    if (!unchanged(&inv,"oracle",3) || lstat("attempt",&check) || !same(&run,&check)) return 1;
     char *verify[]={"oracle",argv[1],ok?"reaped":"manual",NULL};
+    // Preserve only the original read-only directory handle as verifier stdin.
+    if (dup2(dir,STDIN_FILENO)!=STDIN_FILENO) return 1;
     execve("./oracle",verify,empty);
     return 1;
 }

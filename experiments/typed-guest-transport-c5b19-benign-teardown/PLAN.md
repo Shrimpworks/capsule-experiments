@@ -2287,3 +2287,57 @@ D4 independent acceptance remains BLOCKED. The three-round limit is
 reached. No reviewer has approved these final edits. A bounded check of
 descriptor closure and paired verifier hashes is the outstanding decision.
 No migration of these bytes to product packages or permission to run.
+
+## Gate 4 remediation, December 14
+
+Gate 3 PASSED at 8b40c2c3fb5e7be6c7be2ae5a81d67e171cfb0db.
+The fresh scoped verification supersedes the pending D4 note. Gate 4
+acceptance remains BLOCKED. This revision addresses the first inspection
+in capsule-corp PR 423. It grants no launch, signing or cleanup authority.
+
+- Before correction the simulated changed disposition permitted a signal
+  attempt and the immutable-image negative was admitted. The revised
+  simulation refuses changed disposition before wait, between live probe
+  and signal and at terminal observation, automatic reaping and modeled
+  competing waiters. No query proves the absence of a competing waiter.
+  Native linked-waiter approval remains false. Only the isolated replay
+  build substitutes that premise. Release switches remain false.
+- The harness rechecks the host, private root and immutable image identity.
+  Supervisor rechecks its fixture before the final time and ingress checks.
+  Exclusivity against a concurrent owner, including changes to immutable
+  flags, remains a required external premise. The harness hands the original
+  attempt's read-only directory descriptor to the verifier as stdin.
+  No writable transport descriptor crosses that handoff.
+- Local evidence files supplement the unchanged wire, lane and record
+  formats. Big-endian origin records the harness's directory device and inode
+  plus pre-spawn tick (eight bytes each). Supervision records Supervisor PID
+  (four bytes), device and inode (eight each), four single bytes for guard
+  stages, clean reply EOF, signal and absence, then endpoint, shutdown and
+  EOF observations (eight each). Guard bits 1, 2, 4 and 8 record pre-probe,
+  pre-signal, post-signal wait and terminal disposition checks. Missing,
+  inconsistent or late evidence cannot pass. Status 124 indicates verifier
+  timeout without a diagnostic write. Only synthetic tests print intermediate
+  classifications.
+- scripts/check.sh builds offline, checks the portable gate4 inventory
+  and exercises simulated effects. Keep the reported build directory and
+  the private Go WORK directory named in work.log together. generated.raw
+  hashes exact generated units. generated.normalized substitutes only work
+  and checkout prefixes for cross-directory comparison. go-inputs lists
+  standard library inputs. Inspect sanitizer-runtime, sanitizer-imports,
+  all image imports and LC_RPATH. Runtime identity at load and complete
+  waiter exclusion still require review. Never use these hashes as a grant.
+
+### Cleanup decision for a future authorized run
+
+While the verifier is read-only, preserve the attempt. Only after a
+successful verifier exit, confirmed exact child status, bounded worker EOF,
+record snapshot and independent evidence retention may the disposable-root
+owner clean the exact attempt. Compare the retained root and attempt device
+and inode to the still-owned directories. Inspect entries without following
+links and reject any unexpected name, alias or type. Account for inventory,
+owner, control, worker, harness, record, origin, observed, custody and
+supervision. Remove only verified individual files and the empty attempt
+directory under exclusive ownership. Never traverse recursively. A candidate
+file, missing evidence, mismatched identity, unresolved custody, timeout,
+containment or any failure requires preservation and manual reconciliation.
+No automatic cleanup or live procedure was exercised.

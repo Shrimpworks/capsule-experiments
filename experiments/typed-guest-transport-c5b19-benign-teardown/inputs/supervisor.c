@@ -62,6 +62,9 @@ typedef struct {
     pid_t child;
     bool custody, started, signalled, stopped, absent, late, broken;
     unsigned interruptions;
+    uint64_t shutdown_tick, eof_tick;
+    uint8_t guard_checks;
+    bool reply_eof;
 } Loop;
 typedef struct {
     Trace tr;
@@ -331,6 +334,7 @@ static bool receive(Loop *c,int *fd,Reader *r,size_t size,short flags,bool shutd
 #endif
     if (n<=0) {
         bool clean=n==0 && !r->used && shutdown && fd==&c->reply && !c->state.active;
+        if (clean) c->reply_eof=true;
         retire(fd);
         return clean;
     }
@@ -584,7 +588,28 @@ static bool same_child(const Loop *c) {
                           c->sequence,c->creation,c->cfg.fixture) &&
            !memcmp(c->identity,expected,32);
 }
+// A query can invalidate the exclusive-wait premise. It cannot prove the
+// absence of another waiter. Native release still requires linked review.
+static bool waiter_premise(Loop *c,unsigned stage) {
+    struct sigaction sa={0};
+    bool sole=true;
+#ifdef C519_SIM
+    sa.sa_handler=scenario("changedCHLD") ||
+        (stage==2 && scenario("changedAfterProbe")) || (stage==8 && scenario("changedAtReap")) ? SIG_IGN : SIG_DFL;
+    if (scenario("autoReap")) sa.sa_flags=SA_NOCLDWAIT;
+    sole=!scenario("competingWaiter");
+#else
+    if (sigaction(SIGCHLD,NULL,&sa)) return false;
+#endif
+    if (!sole || sa.sa_handler!=SIG_DFL || (sa.sa_flags&SA_NOCLDWAIT)) return false;
+    c->guard_checks|=stage;
+    return true;
+}
 static bool create_child(Loop *c) {
+#ifdef C519_SUPERVISOR
+    // Check the sealed image before the final ingress and time checks.
+    if (!fixture_unchanged()) return false;
+#endif
     Trace *t=&c->tr;
     if (!pump(c,0,false)) { c->broken=true; return false; }
     if (ingress(c)) { be(event(c,19,tick(t))+24,c->action,8); return false; }
@@ -743,7 +768,7 @@ static void control_phase(Loop *c) {
 // One exact same-parent WNOHANG observation. Any unexpected result ends
 // signalling authority; only a matching terminal status can mark absence.
 static int probe(Loop *c,uint64_t *at) {
-    if (!c->custody || c->child<=0) return -1;
+    if (!c->custody || c->child<=0 || !waiter_premise(c,c->signalled?4:1)) return -1;
     event(c,23,tick(&c->tr));
     int status=0,err=0;
 #ifdef C519_SIM
@@ -766,6 +791,7 @@ static int probe(Loop *c,uint64_t *at) {
     result(p,n,err);
     be(p+176,(uint32_t)status,4);
     if (!n) return 0;
+    if (!waiter_premise(c,8)) return -1;
     if (n!=c->child || (!WIFEXITED(status) && !WIFSIGNALED(status))) {
         c->broken=true;
         return -1;
@@ -802,6 +828,7 @@ static void cleanup(Loop *c) {
     if (scenario("swapBeforeStop")) c->identity[0]^=1;
 #endif
     if (!same_child(c) || probe(c,&previous)!=0 || c->signalled || !same_child(c)) return;
+    if (!waiter_premise(c,2)) return;
     c->signalled=true;
     c->force=tick(t);
     event(c,20,c->force);
@@ -859,6 +886,7 @@ static bool execute(Loop *c) {
     }
     retire(&c->request);
     uint64_t shutdown=tick(&c->tr);
+    c->shutdown_tick=shutdown;
     if (ok) ok=drain(c,shutdown);
     while (ok && c->reply>=0) {
         if (elapsed(&c->tr.clock,shutdown,tick(&c->tr),2000)>=0 ||
@@ -868,6 +896,7 @@ static bool execute(Loop *c) {
 #ifdef C519_SIM
     if (scenario("budgetOver")) event(c,28,tick(&c->tr));
 #endif
+    if (ok && c->reply_eof) c->eof_tick=c->tr.clock.watermark;
     if (!ok && !c->state.active) event(c,28,tick(&c->tr));
     return flush_trace(&c->tr) && ok && !c->broken && !c->late &&
            c->absent && c->signalled && c->state.last==3 && c->tr.replies[c->tr.nrep-1].bytes[65]==1;
@@ -1026,6 +1055,16 @@ int main(int argc,char **argv) {
     assert(c519_cancel(&sim.ingress,&f.bindings) && enroll(&storage));
     if (scenario("refusal")) failure=1;
     bool ok=execute(&ctl);
+    if (scenario("changedAtReap")) {
+        assert(!ok && sim.signals==1 && !ctl.absent && ctl.custody);
+        return 0;
+    }
+    if (scenario("changedCHLD") || scenario("autoReap") || scenario("competingWaiter") ||
+        scenario("changedAfterProbe")) {
+        assert(!ok && sim.spawns==1 && !sim.signals && !ctl.absent);
+        assert(sim.waits==(scenario("changedAfterProbe")?1:0));
+        return 0;
+    }
     assert(sim.signals<=1 && sim.starts<=1 && sim.spawns<=1);
     if (scenario("normal")) assert(ok && sim.starts && sim.signals && sim.flushes==2);
     if (scenario("pending") || scenario("refusal") || scenario("late") ||
@@ -1084,6 +1123,13 @@ int main(int argc,char **argv) {
     if (scenario("tie") || scenario("stuck")) assert(!sim.starts && sim.signals==1);
     if (scenario("mixed")) control_slots[0].v[35]^=1;
     dump();
+#ifdef C519_AUDIT_TEST
+    uint8_t observations[28]={ctl.guard_checks,ctl.reply_eof,ctl.signalled,ctl.absent};
+    be(observations+4,ctl.endpoint,8);
+    be(observations+12,ctl.shutdown_tick,8);
+    be(observations+20,ctl.eof_tick,8);
+    block(observations,sizeof observations);
+#endif
     return 0;
 }
 #endif
