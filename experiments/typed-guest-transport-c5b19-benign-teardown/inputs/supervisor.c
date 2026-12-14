@@ -38,6 +38,7 @@ typedef struct {
     Reply replies[3];
     unsigned nreq, nrep;
     Cancel accepted;
+    bool captured_cancel;
     int log;
 } Trace;
 static Slot control_slots[CONTROL],worker_slots[WORKER];
@@ -55,7 +56,7 @@ typedef struct {
     Frozen cfg;
     Reader incoming, cancellation;
     uint8_t identity[32];
-    uint64_t endpoint, start, action, force, wall, creation, sequence, drain_start;
+    uint64_t endpoint, start, action, force, wall, creation, sequence, drain_start, applied;
     pid_t created_pid;
     bool bound;
     pid_t child;
@@ -78,7 +79,8 @@ static Storage storage;
 static struct {
     const char *name;
     uint64_t now, worker, due, cancel_at, read_tick;
-    unsigned polls,signals,spawns,starts,waits,flushes;
+    unsigned polls,signals,spawns,starts,waits,flushes,write_calls,fragments;
+    bool nonblocking_reply;
     Request queued;
     Reply ready;
     Cancel ingress;
@@ -159,7 +161,7 @@ static bool flush_trace(Trace *t) {
     be(counts,t->count,4);
     counts[4]=t->nreq;
     counts[5]=t->nrep;
-    counts[6]=t->accepted.bytes[0]?1:0;
+    counts[6]=t->captured_cancel?1:0;
     return pwrite(t->log,t->slots,len,0)==(ssize_t)len &&
            pwrite(t->log,t->requests,sizeof t->requests,off)==sizeof t->requests &&
            pwrite(t->log,t->replies,sizeof t->replies,off+sizeof t->requests)==sizeof t->replies &&
@@ -226,10 +228,20 @@ static bool service(Storage *w, Request r) {
     t->replies[t->nrep++]=a;
     transaction(t,5,&r,&a);
 #ifdef C519_SIM
-    sim.ready=a;
-    sim.due=sim.worker;
-    sim.available=true;
+    assert(sim.nonblocking_reply);
+    sim.write_calls++;
     int n=98;
+    if (k==2) {
+        if (scenario("replyAgain")) { n=-1; errno=EAGAIN; }
+        if (scenario("replyPipe")) { n=-1; errno=EPIPE; }
+        if (scenario("replyShort")) n=97;
+        if (scenario("replyZero")) n=0;
+    }
+    if (n==98) {
+        sim.ready=a;
+        sim.due=sim.worker;
+        sim.available=true;
+    }
 #else
     int n=(int)write(w->reply,&a,sizeof a);
 #endif
@@ -237,16 +249,40 @@ static bool service(Storage *w, Request r) {
     result(transaction(t,6,&r,&a),n,err);
     return n==98 && !t->failed;
 }
+// One outstanding atomic submission, possibly delivered across short
+// reads. Probe one extra byte to refuse excess without trusting a length.
+static int next_request(Storage *w, Request *r) {
+    Reader reader={0};
+    while (reader.used<397) {
+        uint8_t raw[398];
+        size_t left=397-reader.used;
+#ifdef C519_SIM
+        ssize_t n=(ssize_t)left;
+        bool cut=scenario("workerPartialEOF") && sim.queued.bytes[304]==2;
+        if (cut && reader.used) n=0;
+        else if ((cut || scenario("splitWorker")) && !reader.used) {
+            n=17;
+            sim.fragments++;
+        }
+        memcpy(raw,sim.queued.bytes+reader.used,(size_t)n);
+        if (scenario("workerExcess") && sim.queued.bytes[304]==2) n++;
+#else
+        ssize_t n=read(w->request,raw,left+1);
+#endif
+        if (!n && !reader.used) return 0;
+        if (n<=0 || !c519_feed(&reader,397,raw,(size_t)n)) return -1;
+    }
+    return c519_decode(r,&w->cfg.bindings,reader.bytes,397)?1:-1;
+}
 #ifndef C519_SIM
 static void *storage_loop(void *arg) {
     Storage *w=arg;
     bool ok=enroll(w);
     while (ok) {
-        uint8_t raw[398];
-        ssize_t n=read(w->request,raw,sizeof raw);
-        if (!n) break;
         Request r;
-        ok=n==397 && c519_decode(&r,&w->cfg.bindings,raw,397) && service(w,r);
+        int state=next_request(w,&r);
+        if (!state) break;
+        ok=state>0 && service(w,r);
     }
     if (!ok) emit(&w->tr,28,tick(&w->tr));
     if (!flush_trace(&w->tr)) return NULL; // no EOF acknowledgement
@@ -274,14 +310,19 @@ static bool receive(Loop *c,int *fd,Reader *r,size_t size,short flags,bool shutd
     if (!left || left>sizeof bytes) return false;
 #ifdef C519_SIM
     ssize_t n=(ssize_t)left;
-    if (*fd==c->cancel) {
+    if (*fd==c->cancel && scenario("cancelEOF")) n=0;
+    else if (*fd==c->cancel) {
         memcpy(bytes,sim.ingress.bytes+r->used,left);
-        sim.cancelled=true;
+        if ((scenario("splitCancel") || scenario("cancelPartialEOF")) && !r->used) { n=8; sim.fragments++; }
+        else if (scenario("cancelPartialEOF")) n=0;
+        else sim.cancelled=true;
         if (scenario("repeated")) n++;
     } else if (sim.available) {
         memcpy(bytes,sim.ready.bytes+r->used,left);
         sim.read_tick=sim.now;
-        sim.available=false;
+        if ((scenario("splitReply") || scenario("replyPartialEOF")) && !r->used) { n=7; sim.fragments++; }
+        else if (scenario("replyPartialEOF")) { n=0; sim.available=false; }
+        else sim.available=false;
         if (scenario("excess") && c->child) n++;
         if (scenario("badreply") && c->child) bytes[8]^=1;
     } else n=0;
@@ -301,10 +342,15 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
     if (c->cancellation.used==57) fds[0].fd=-1;
 #ifdef C519_SIM
     sim.polls++;
+    if (scenario("badAfterWall") && c->started && !sim.cancelled) sim.now=c->wall+10;
     if (sim.queue) {
         sim.queue=false;
         sim.worker=sim.now;
-        if (!service(&storage,sim.queued)) return false;
+        Request r;
+        if (next_request(&storage,&r)!=1 || !service(&storage,r)) {
+            sim.eof=true;
+            sim.available=false;
+        }
         if (scenario("pending") || scenario("late")) sim.due=sim.now+24000000;
         if (scenario("pending")) sim.available=false;
     }
@@ -312,6 +358,9 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         c->cancellation.used=1;
     }
     if (scenario("prepError") && !c->child) fds[0].revents=POLLERR;
+    if (scenario("cancelEOF") && c->custody && c->cancel>=0) {
+        fds[0].revents=POLLHUP;
+    }
     if (scenario("regress") && c->child) { sim.now=99; tick(&c->tr); }
     if (scenario("controlOverflow") && c->child) c->tr.other=OTHER;
     if (scenario("cancelPrepLate") && !sim.cancelled) {
@@ -332,6 +381,14 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         sim.now++;
         sim.cancel_at=sim.now;
     }
+    if (c->child && !sim.cancelled && (scenario("badSetup") || scenario("cancelAtSetup"))) {
+        sim.now=sim.cancel_at=c->endpoint+24000000;
+        if (scenario("badSetup")) sim.ingress.bytes[8]^=1;
+    }
+    if (scenario("applyTie") && c->state.last==2 && !sim.cancelled)
+        sim.cancel_at=sim.now;
+    if (scenario("lateAtSetup") && c->child && !sim.cancelled)
+        sim.now=sim.cancel_at=c->endpoint+24000001;
     if (scenario("wake") && c->custody && !sim.once) {
         sim.once=true;
         sim.now++;
@@ -351,7 +408,7 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         fds[0].revents=POLLIN;
     if (fds[1].fd>=0) {
         if (sim.available && sim.now>=sim.due) fds[1].revents=POLLIN;
-        else if (sim.closed && !sim.hung && !sim.available && !scenario("shutdownHung"))
+        else if (sim.eof || (sim.closed && !sim.hung && !sim.available && !scenario("shutdownHung")))
             fds[1].revents=POLLHUP;
         if ((fds[1].revents&POLLHUP) && scenario("lateEOF")) sim.now=c->drain_start+48000001;
         if ((fds[1].revents&POLLHUP) && scenario("exactEOF")) sim.now=c->drain_start+48000000;
@@ -378,8 +435,30 @@ static bool pump(Loop *c,int timeout,bool shutdown) {
         return ++c->interruptions<=OTHER && timeout!=0;
     }
 #endif
-    bool a=receive(c,&c->cancel,&c->cancellation,57,fds[0].revents,shutdown);
-    if (!a || (c->cancellation.used && c->cancellation.used<57)) return false;
+    if (fds[0].revents) {
+        // The harness writes one complete atomic frame. Each successful
+        // fragment advances the bound. Missing remainder is a fixture fault.
+        do {
+            if (!receive(c,&c->cancel,&c->cancellation,57,fds[0].revents,shutdown))
+                return false;
+        } while (c->cancellation.used<57);
+        retire(&c->cancel);
+        memcpy(&c->tr.accepted,c->cancellation.bytes,57);
+        c->tr.captured_cancel=true;
+        if (!c519_cancel_once(&c->state,c->cancellation.bytes,57)) {
+            event(c,28,tick(&c->tr));
+            return false;
+        }
+        c->action=tick(&c->tr);
+        event(c,12,c->action);
+        // Keep ties outside the accepted D1 grammar from producing a
+        // successful local result, even with an earlier identity reply.
+        if ((!c->state.active && c->applied && c->action<=c->applied) ||
+            (c->started && c->action<=c->start) ||
+            elapsed(&c->tr.clock,c->started?c->start:c->endpoint,c->action,1000)>=0)
+            c->broken=true;
+    }
+    if (c->cancellation.used && c->cancellation.used<57) return false;
     // Keep the reply unread while stop has precedence. A later read is
     // recorded immediately, independently of the settlement decision.
     bool stop_ready=!shutdown && (c->cancellation.used==57 ||
@@ -441,20 +520,12 @@ static int settle(Loop *c) {
     c->incoming=(Reader){0};
     bool ok=c519_settle(&c->state,a->bytes,98);
     transaction(t,8,&c->state.pending,a)[181]=ok?1:2;
+    c->applied=t->clock.watermark;
     if (!ok || a->bytes[65]!=1) c->broken=true;
     return ok&&!t->failed?a->bytes[65]:0;
 }
 static bool ingress(Loop *c) {
-    if (c->cancellation.used!=57) return false;
-    retire(&c->cancel);
-    if (!c519_cancel_once(&c->state,c->cancellation.bytes,57)) {
-        c->broken=true;
-        return false;
-    }
-    memcpy(&c->tr.accepted,c->cancellation.bytes,57);
-    c->action=tick(&c->tr);
-    event(c,12,c->action);
-    return true;
+    return c->state.cancelled;
 }
 static bool prepare(Loop *c) {
     event(c,1,c->endpoint);
@@ -561,8 +632,13 @@ static bool create_child(Loop *c) {
 }
 
 static void fatal_stop(Loop *c) {
-    c->action=tick(&c->tr);
-    event(c,18,c->action);
+    uint64_t service_at=tick(&c->tr);
+    if (!c->action || service_at<c->action) c->action=service_at;
+    if (c->started && c->wall<=service_at) {
+        if (c->wall<c->action) c->action=c->wall;
+        c->late=service_at>c->wall;
+        be(event(c,17,service_at)+24,c->wall,8);
+    } else event(c,18,service_at);
 }
 static void control_phase(Loop *c) {
     Trace *t=&c->tr;
@@ -578,6 +654,11 @@ static void control_phase(Loop *c) {
         // Negative fixture: replay the wrong ordering deliberately.
         if (scenario("reverse") && c->incoming.used==98) settle(c);
 #endif
+        // A double trigger outside D1's single-trigger grammar is a
+        // failed case. Keep both observations and the earlier anchor.
+        if (ingress(c) && elapsed(&t->clock,c->started?c->start:c->endpoint,
+                                   c->action,1000)<0) return;
+        if (ingress(c)) c->broken=true;
         if (c->started && now>=c->wall) {
             c->action=c->wall;
             c->late=now>c->wall;
@@ -589,7 +670,6 @@ static void control_phase(Loop *c) {
             fatal_stop(c);
             return;
         }
-        if (ingress(c)) return;
         if (c->broken || t->failed) { fatal_stop(c); return; }
         if (c->incoming.used!=98) continue;
         int outcome=settle(c);
@@ -626,6 +706,15 @@ static void control_phase(Loop *c) {
         int n=scenario("badstart")?0:1;
         if (scenario("wallLate")) sim.now=c->wall+1;
         if (!scenario("normal") && !scenario("wallLate")) sim.cancel_at=sim.now+(scenario("tieAfter")?1:24000);
+        if (scenario("startTie")) sim.cancel_at=sim.now;
+        if (scenario("badAfterWall")) {
+            sim.cancel_at=c->wall+10;
+            sim.ingress.bytes[8]^=1;
+        }
+        if (scenario("badWall") || scenario("cancelAtWall")) {
+            sim.cancel_at=c->wall;
+            if (scenario("badWall")) sim.ingress.bytes[8]^=1;
+        }
 #else
         int n=(int)write(c->gate,"G",1);
 #endif
@@ -772,7 +861,7 @@ static bool execute(Loop *c) {
 #endif
     if (!ok && !c->state.active) event(c,28,tick(&c->tr));
     return flush_trace(&c->tr) && ok && !c->broken && !c->late &&
-           c->absent && c->state.last==3 && c->tr.replies[c->tr.nrep-1].bytes[65]==1;
+           c->absent && c->signalled && c->state.last==3 && c->tr.replies[c->tr.nrep-1].bytes[65]==1;
 }
 
 static bool init_lanes(const Frozen *cfg,Clock clock,int control_log,int worker_log) {
@@ -794,11 +883,20 @@ static bool init_lanes(const Frozen *cfg,Clock clock,int control_log,int worker_
     return setup_trace(&ctl.tr,control_slots,CONTROL,1,cfg,clock,control_log) &&
            setup_trace(&storage.tr,worker_slots,WORKER,2,cfg,clock,worker_log);
 }
-#ifndef C519_SIM
 static bool nonblock(int fd) {
+#ifdef C519_SIM
+    if (fd==storage.reply) sim.nonblocking_reply=true;
+    return fd>=0;
+#else
     int flags=fcntl(fd,F_GETFL);
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)==0;
+#endif
 }
+static bool configure_io(Loop *c,Storage *w) {
+    return nonblock(c->request) && nonblock(c->reply) && nonblock(c->cancel) &&
+           nonblock(c->gate) && nonblock(w->reply);
+}
+#ifndef C519_SIM
 static bool endpoints(int *rd,int *wr,size_t frame,long *bound) {
     int fds[2];
     if (pipe(fds)) return false;
@@ -832,8 +930,7 @@ int c519_supervise(const Frozen *cfg,int dir,int control_log,int worker_log,int 
         !endpoints(&c->reply,&storage.reply,98,&storage.cap) ||
         !endpoints(&c->gate_read,&c->gate,1,&cap) ||
         fpathconf(c->cancel,_PC_PIPE_BUF)<57 ||
-        !nonblock(c->request) || !nonblock(c->reply) ||
-        !nonblock(c->cancel) || !nonblock(c->gate) ||
+        !configure_io(c,&storage) ||
         !configure_spawn(c)) return 1;
     pthread_t thread;
     if (pthread_create(&thread,NULL,storage_loop,&storage)) return 1;
@@ -854,7 +951,7 @@ static void dump(void) {
     block(a->slots,a->count*256);
     block(b->slots,b->count*256);
     block(harness_slots,harness_trace.count*256);
-    block(&a->accepted,ctl.state.cancelled?57:0);
+    block(&a->accepted,ctl.cancellation.used==57?57:0);
     block(&visible,visible.bytes[0]?395:0);
     for (unsigned i=0;i<3;i++) {
         block(a->requests+i,i<a->nreq?397:0);
@@ -915,6 +1012,8 @@ int main(int argc,char **argv) {
     ctl.request=4; ctl.reply=5; ctl.cancel=6; ctl.gate=7;
     ctl.endpoint=sim.now;
     storage.directory=8;
+    storage.reply=9;
+    assert(configure_io(&ctl,&storage) && sim.nonblocking_reply);
     assert(c519_cancel(&sim.ingress,&f.bindings) && enroll(&storage));
     if (scenario("refusal")) failure=1;
     bool ok=execute(&ctl);
@@ -926,7 +1025,20 @@ int main(int argc,char **argv) {
     if (scenario("badIdentity") || scenario("zeroIdentity") || scenario("swapIdentity")) assert(!ok && !sim.starts && !sim.signals && !ctl.absent);
     if (scenario("lateEOF")) assert(!ok);
     if (scenario("exactEOF")) assert(ok);
+    if (scenario("badWall") || scenario("badSetup") || scenario("cancelAtWall") ||
+        scenario("cancelAtSetup")) assert(!ok && sim.signals==1);
+    if (scenario("badAfterWall")) assert(!ok && ctl.action==ctl.wall);
+    if (scenario("applyTie") || scenario("startTie")) assert(!ok);
+    if (scenario("cancelPartialEOF") || scenario("replyPartialEOF")) assert(!ok);
     if (scenario("shutdownHung")) assert(!ok && sim.closed && sim.polls<=2010);
+    if (scenario("replyAgain") || scenario("replyPipe") || scenario("replyShort") ||
+        scenario("replyZero") || scenario("workerPartialEOF") || scenario("workerExcess"))
+        assert(!ok && !sim.starts && sim.signals==1 && ctl.state.active);
+    if (scenario("splitReply") || scenario("splitCancel") || scenario("splitWorker"))
+        assert(ok && sim.starts && sim.signals==1);
+    if (!strncmp(sim.name,"split",5)) assert(sim.fragments>0);
+    if (scenario("replyAgain") || scenario("replyPipe") || scenario("replyShort") ||
+        scenario("replyZero")) assert(sim.write_calls==2);
     if (scenario("identityFail") || scenario("terminalFail")) assert(!ok);
     if (scenario("prepPartial") || scenario("prepError") || scenario("cancelPrepLate") ||
         scenario("staleSpawn")) assert(!ok && !sim.spawns);

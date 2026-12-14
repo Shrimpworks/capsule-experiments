@@ -2126,3 +2126,27 @@ Independent GPT-6.3 Astra High review returned `BLOCKED` at
 The failed identity and late EOF assertions reproduced before correction.
 All 101 histories met their expected verdicts after correction. The fourteen
 compiled mutation cases were repeated against the revised implementation.
+
+### D3 review round 2
+
+Independent GPT-6.2 Sol High review returned `BLOCKED` at
+5f92c5f3b29768b1c40ac815a500227a97216232. Accepted all three findings.
+
+- P1 cancellation. A misbound frame concurrent with the wall could be lost
+  and return success. Capture and validate it before deadline selection.
+  The badWall regression failed before correction. Malformed frames carry
+  a trace fault. Keep the earlier wall anchor even after a late wake.
+  When a valid cancellation coincides with a deadline, keep both observations
+  and fail closed. The frozen D1 grammar cannot credit simultaneous triggers.
+  The same conservative rule covers start and settlement ties.
+- P2 publication. A worker write end was missing O_NONBLOCK. Test the shared
+  descriptor configuration and use one nonblocking worker write. The first
+  replyAgain assertion failed before injection. EAGAIN, EPIPE, short and zero
+  writes now leave settlement pending and never license retry or start.
+- P2 framing. Accumulate short worker requests and cancellation reads within
+  their exact bounds. Short reads of an atomic cancellation continue under
+  nonblocking I/O. Missing remainder, mid-frame EOF and excess fail closed.
+  Exercise all three split frames, partial EOFs and competing readiness.
+
+All 122 expected verdicts and 14 compiled mutation checks passed after these
+corrections. The D1/D2 implementation hashes remain unchanged.
